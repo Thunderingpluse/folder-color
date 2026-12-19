@@ -1,0 +1,24 @@
+# Personal runtime state & caches (never commit user folder paths!)
+config.json
+watcher.log
+cache/
+shell_ext/pythonw_path.txt
+
+# Generated per-user custom/glass icons & assets
+icons/custom/
+icons/glass/
+assets/custom_*
+
+# Large standalone installer binary (upload to GitHub Releases instead of git history)
+Windows exe/*.exe
+
+# Build intermediates & Python bytecode
+__pycache__/
+*.py[cod]
+*.obj
+*.exp
+*.lib
+*.res
+*.old
+*.tmp
+.cfg_*.tmp
