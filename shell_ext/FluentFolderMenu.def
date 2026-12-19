@@ -1,0 +1,4 @@
+LIBRARY FluentFolderMenu
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllGetClassObject PRIVATE
