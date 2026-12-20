@@ -83,7 +83,43 @@ static std::wstring GetRootDir() {
     return (pos == std::wstring::npos) ? dllDir : dllDir.substr(0, pos);
 }
 
+static std::wstring GetDataDir(const std::wstring& rootDir) {
+    // When packaged inside Microsoft Store read-only WindowsApps, store all mutable state
+    // and persistent preset icon copies in %LOCALAPPDATA%\FolderColorData
+    if (StrStrIW(rootDir.c_str(), L"WindowsApps") != nullptr) {
+        wchar_t localApp[MAX_PATH * 2] = {};
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, _countof(localApp));
+        if (n > 0 && n < _countof(localApp)) {
+            std::wstring dataDir = std::wstring(localApp, n) + L"\\FolderColorData";
+            CreateDirectoryW(dataDir.c_str(), nullptr);
+            return dataDir;
+        }
+    }
+    return rootDir;
+}
+
+static std::wstring EnsurePersistentPresetIco(const std::wstring& rootDir, const std::wstring& cleanIco) {
+    std::wstring dataDir = GetDataDir(rootDir);
+    if (dataDir == rootDir) return cleanIco;
+    size_t slash = cleanIco.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return cleanIco;
+    std::wstring fileName = cleanIco.substr(slash + 1);
+    std::wstring iconsDir = dataDir + L"\\icons";
+    CreateDirectoryW(iconsDir.c_str(), nullptr);
+    std::wstring dest = iconsDir + L"\\" + fileName;
+    if (GetFileAttributesW(dest.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        CopyFileW(cleanIco.c_str(), dest.c_str(), FALSE);
+    }
+    return (GetFileAttributesW(dest.c_str()) != INVALID_FILE_ATTRIBUTES) ? dest : cleanIco;
+}
+
 static std::wstring ReadPythonwPath() {
+    // 1. Prefer bundled portable runtime\pythonw.exe (Store MSIX & Standalone EXE)
+    std::wstring bundled = GetRootDir() + L"\\runtime\\pythonw.exe";
+    if (GetFileAttributesW(bundled.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return bundled;
+    }
+    // 2. Fallback to shell_ext\pythonw_path.txt (dev workspace)
     std::wstring cfgPath = GetDllDir() + L"\\pythonw_path.txt";
     HANDLE hFile = CreateFileW(cfgPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile != INVALID_HANDLE_VALUE) {
@@ -143,14 +179,15 @@ static bool IsSameSolidDynamicAlreadyActive(const std::wstring& rootDir, const s
     if (GetPrivateProfileStringW(L".ShellClassInfo", L"IconResource", L"", curIco, _countof(curIco), iniPath.c_str()) == 0) {
         return false;
     }
+    std::wstring dataDir = GetDataDir(rootDir);
     std::wstring curIcoStr(curIco);
-    std::wstring cacheMarker = rootDir + L"\\cache\\";
+    std::wstring cacheMarker = dataDir + L"\\cache\\";
     if (StrStrIW(curIcoStr.c_str(), cacheMarker.c_str()) == nullptr) {
         return false;
     }
 
     // Quick read of config.json to verify color & solid match (avoids closed->open flicker on re-click)
-    std::wstring cfgPath = rootDir + L"\\config.json";
+    std::wstring cfgPath = dataDir + L"\\config.json";
     HANDLE hFile = CreateFileW(cfgPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
     DWORD sz = GetFileSize(hFile, nullptr);
@@ -472,10 +509,11 @@ public:
             std::wstring cleanIco = m_iconPath;
             size_t comma = cleanIco.rfind(L',');
             if (comma != std::wstring::npos) cleanIco = cleanIco.substr(0, comma);
+            std::wstring persistentIco = EnsurePersistentPresetIco(rootDir, cleanIco);
 
             bool allPreapplied = true;
             for (const auto& folder : folders) {
-                if (!ApplyPresetIconInstant(rootDir, folder, cleanIco, m_colorSlug)) {
+                if (!ApplyPresetIconInstant(rootDir, folder, persistentIco, m_colorSlug)) {
                     allPreapplied = false;
                 }
             }
@@ -484,8 +522,8 @@ public:
             for (const auto& folder : folders) {
                 args += L" " + QuoteArg(folder);
             }
-            if (allPreapplied && !cleanIco.empty()) {
-                args += L" --preapplied-ico " + QuoteArg(cleanIco);
+            if (allPreapplied && !persistentIco.empty()) {
+                args += L" --preapplied-ico " + QuoteArg(persistentIco);
             }
             LaunchSilentProcess(pythonw, args, rootDir);
         }
