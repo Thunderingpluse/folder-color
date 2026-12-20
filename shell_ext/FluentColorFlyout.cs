@@ -285,6 +285,8 @@ namespace FluentColorFlyoutApp
     public class FlyoutWindow : Window
     {
         private readonly string _rootDir;
+        private readonly string _dataDir;
+        private readonly bool _isStorePackage;
         private readonly string _pythonExe;
         private readonly string _pythonwExe;
         private readonly bool _darkMode;
@@ -382,6 +384,10 @@ namespace FluentColorFlyoutApp
             _anchorX = anchorX;
             _anchorY = anchorY;
             _rootDir = FindRootDir();
+            _isStorePackage = _rootDir.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0;
+            _dataDir = _isStorePackage
+                ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FolderColorData")
+                : _rootDir;
             _pythonwExe = ResolvePythonExe(true);
             _pythonExe = ResolvePythonExe(false);
             _darkMode = NativeWin11.IsWindowsDarkMode();
@@ -466,16 +472,32 @@ namespace FluentColorFlyoutApp
 
         private void OnLoaded(object sender, RoutedEventArgs e)
         {
-            PositionNearCursor();
+            if (_targetFolders.Count == 0 && !_anchorX.HasValue && !_anchorY.HasValue)
+            {
+                // Launched directly from Microsoft Store "Open" or Start -> center cleanly on screen
+                Rect wa = SystemParameters.WorkArea;
+                double w = ActualWidth > 0 ? ActualWidth : Width;
+                double h = ActualHeight > 0 ? ActualHeight : 380;
+                Left = wa.Left + (wa.Width - w) / 2.0;
+                Top = wa.Top + (wa.Height - h) / 2.0;
+            }
+            else
+            {
+                PositionNearCursor();
+            }
             UpdateColorVisuals();
             Activate();
             StartWarmWorkerAsync();
             ResetAutoCloseTimer();
-            Task.Delay(350).ContinueWith(_ =>
+            // Only auto-dismiss on click-outside when launched as a right-click context flyout
+            if (_targetFolders.Count > 0)
             {
-                if (!_isClosing)
-                    Dispatcher.BeginInvoke((Action)(() => { if (!_isClosing) _isArmedToDismiss = true; }));
-            });
+                Task.Delay(350).ContinueWith(_ =>
+                {
+                    if (!_isClosing)
+                        Dispatcher.BeginInvoke((Action)(() => { if (!_isClosing) _isArmedToDismiss = true; }));
+                });
+            }
         }
 
         private static int SnapToGlassLevel(int pct)
@@ -689,10 +711,15 @@ namespace FluentColorFlyoutApp
 
         private string ResolvePythonExe(bool windowless)
         {
+            // 1. Prefer bundled portable runtime inside MSIX / standalone install
+            string bundled = System.IO.Path.Combine(_rootDir, "runtime", windowless ? "pythonw.exe" : "python.exe");
+            if (File.Exists(bundled)) return bundled;
+
+            // 2. Fallback to shell_ext\pythonw_path.txt
             string cfg = System.IO.Path.Combine(_rootDir, "shell_ext", "pythonw_path.txt");
             if (File.Exists(cfg))
             {
-                string pyw = File.ReadAllText(cfg, Encoding.UTF8).Trim();
+                string pyw = File.ReadAllText(cfg, Encoding.UTF8).Trim().TrimStart('\uFEFF');
                 if (File.Exists(pyw))
                 {
                     if (windowless) return pyw;
@@ -727,7 +754,7 @@ namespace FluentColorFlyoutApp
             hdr.Children.Add(miniFolder);
 
             string folderDisp = _targetFolders.Count == 0
-                ? "Custom color"
+                ? "Folder Color"
                 : (_targetFolders.Count == 1
                     ? (string.IsNullOrEmpty(System.IO.Path.GetFileName(_targetFolders[0])) ? _targetFolders[0] : System.IO.Path.GetFileName(_targetFolders[0]))
                     : _targetFolders.Count + " folders selected");
@@ -1083,13 +1110,16 @@ namespace FluentColorFlyoutApp
             }
 
             AddMenuSeparator();
-            AddMenuToggle("Win11 modern right-click", IsModernMenuInstalled(), () =>
+            if (!_isStorePackage)
             {
-                bool on = IsModernMenuInstalled();
-                string cPy = System.IO.Path.Combine(_rootDir, "engine", "context_menu.py");
-                _optionsPopup.IsOpen = false;
-                RunBackgroundPython(_pythonExe, Quote(cPy) + (on ? " uninstall-modern" : " install-modern"));
-            });
+                AddMenuToggle("Win11 modern right-click", IsModernMenuInstalled(), () =>
+                {
+                    bool on = IsModernMenuInstalled();
+                    string cPy = System.IO.Path.Combine(_rootDir, "engine", "context_menu.py");
+                    _optionsPopup.IsOpen = false;
+                    RunBackgroundPython(_pythonExe, Quote(cPy) + (on ? " uninstall-modern" : " install-modern"));
+                });
+            }
             AddMenuToggle("Classic right-click menu", IsClassicMenuInstalled(), () =>
             {
                 bool on = IsClassicMenuInstalled();
@@ -1442,6 +1472,18 @@ namespace FluentColorFlyoutApp
 
             if (_targetFolders.Count == 0)
             {
+                using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
+                {
+                    dlg.Description = "Choose a folder to apply this color to (or right-click any folder in File Explorer)";
+                    if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && Directory.Exists(dlg.SelectedPath))
+                    {
+                        _targetFolders.Add(System.IO.Path.GetFullPath(dlg.SelectedPath));
+                        string nm = System.IO.Path.GetFileName(_targetFolders[0]);
+                        _folderTitle.Text = string.IsNullOrEmpty(nm) ? _targetFolders[0] : nm;
+                        RunActionStayOpen("apply", hex, "\u2713 Applied");
+                        return;
+                    }
+                }
                 SaveRecentColorsToConfig();
                 FlashApplyFeedback("\u2713 Saved");
                 return;
@@ -1690,7 +1732,7 @@ namespace FluentColorFlyoutApp
         // --- Config & Registry State ---
         private void LoadConfigState()
         {
-            string cfgPath = System.IO.Path.Combine(_rootDir, "config.json");
+            string cfgPath = System.IO.Path.Combine(_dataDir, "config.json");
             if (!File.Exists(cfgPath)) return;
             try
             {
