@@ -9,8 +9,9 @@ icons/custom/
 icons/glass/
 assets/custom_*
 
-# Large standalone installer binary (upload to GitHub Releases instead of git history)
+# Large standalone installer & Store MSIX binaries (distributed via GitHub Releases / Microsoft Store)
 Windows exe/*.exe
+Windows exe/*.msix
 
 # Build intermediates & Python bytecode
 __pycache__/
