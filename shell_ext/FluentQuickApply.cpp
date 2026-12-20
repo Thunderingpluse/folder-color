@@ -54,6 +54,10 @@ static std::wstring GetRootDir(const std::wstring& exeDir) {
 }
 
 static std::wstring ReadPythonwPath(const std::wstring& exeDir) {
+    std::wstring bundled = GetRootDir(exeDir) + L"\\runtime\\pythonw.exe";
+    if (GetFileAttributesW(bundled.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return bundled;
+    }
     std::wstring cfgPath = exeDir + L"\\pythonw_path.txt";
     HANDLE hFile = CreateFileW(cfgPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile != INVALID_HANDLE_VALUE) {
