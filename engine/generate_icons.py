@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, List, Sequence, Tuple
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
     from PIL import Image
 
 from palette import PALETTE, FolderColor
+from state import DATA_DIR
 
 np = None
 Image = None
@@ -46,9 +48,11 @@ def _ensure_img_libs():
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 ICONS_DIR = ROOT_DIR / "icons"
-CUSTOM_ICONS_DIR = ICONS_DIR / "custom"
-GLASS_ICONS_DIR = ICONS_DIR / "glass"
+USER_ICONS_DIR = DATA_DIR / "icons"
+CUSTOM_ICONS_DIR = USER_ICONS_DIR / "custom"
+GLASS_ICONS_DIR = USER_ICONS_DIR / "glass"
 ASSETS_DIR = ROOT_DIR / "assets"
+USER_ASSETS_DIR = DATA_DIR / "assets"
 PREVIEWS_DIR = ROOT_DIR / "previews"
 
 # Supersampled render canvas (2048x2048 -> downsampled to 512 and 256..16)
@@ -497,7 +501,19 @@ def get_closed_ico_path(
         return GLASS_ICONS_DIR / f"{color.slug}_{tag}.ico"
     if color.slug.startswith("custom_"):
         return CUSTOM_ICONS_DIR / f"{color.slug}.ico"
-    return ICONS_DIR / f"{color.name}.ico"
+    # In Store WindowsApps mode, copy preset .ico to persistent %LOCALAPPDATA%\FolderColorData\icons\
+    # so colored folders stay intact across Microsoft Store version updates!
+    bundled = ICONS_DIR / f"{color.name}.ico"
+    if DATA_DIR != ROOT_DIR:
+        persistent = USER_ICONS_DIR / f"{color.name}.ico"
+        if not persistent.exists() and bundled.exists():
+            USER_ICONS_DIR.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(bundled, persistent)
+            except OSError:
+                return bundled
+        return persistent if persistent.exists() else bundled
+    return bundled
 
 
 def get_asset_paths(
@@ -507,10 +523,12 @@ def get_asset_paths(
     glass_blur: int = DEFAULT_GLASS_BLUR,
 ) -> Tuple[Path, Path, Path]:
     suffix = f"_{_glass_tag(glass_transparency, glass_blur)}" if glass else ""
+    # Bundled 15 solid preset layers live read-only in ASSETS_DIR; custom/glass layers live in writable USER_ASSETS_DIR
+    base_dir = USER_ASSETS_DIR if (glass or color.slug.startswith("custom_")) else ASSETS_DIR
     return (
-        ASSETS_DIR / f"{color.slug}{suffix}_closed.png",
-        ASSETS_DIR / f"{color.slug}{suffix}_back.png",
-        ASSETS_DIR / f"{color.slug}{suffix}_front.png",
+        base_dir / f"{color.slug}{suffix}_closed.png",
+        base_dir / f"{color.slug}{suffix}_back.png",
+        base_dir / f"{color.slug}{suffix}_front.png",
     )
 
 
@@ -642,7 +660,7 @@ def ensure_color_assets(
     if need_closed:
         ico_path.parent.mkdir(parents=True, exist_ok=True)
     if need_open:
-        ASSETS_DIR.mkdir(parents=True, exist_ok=True)
+        back_png.parent.mkdir(parents=True, exist_ok=True)
 
     (
         bm, im, cm, cy_s, om, oy_s, osh_a, csh_a, opsh_a,
