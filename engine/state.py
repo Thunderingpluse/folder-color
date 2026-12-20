@@ -19,8 +19,26 @@ from pathlib import Path
 from typing import Dict, Iterator, List, Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-CONFIG_PATH = ROOT_DIR / "config.json"
-CACHE_DIR = ROOT_DIR / "cache"
+
+
+def _resolve_data_dir() -> Path:
+    """
+    When installed from the Microsoft Store inside read-only C:\\Program Files\\WindowsApps,
+    store all writable state (config.json, cache/, watcher.log, custom/glass icons) in
+    %LOCALAPPDATA%\\FolderColorData so File Explorer can always read icon files and they
+    survive Store version updates. Outside WindowsApps, use ROOT_DIR directly.
+    """
+    if "windowsapps" in str(ROOT_DIR).lower() or not os.access(str(ROOT_DIR), os.W_OK):
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        d = base / "FolderColorData"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    return ROOT_DIR
+
+
+DATA_DIR = _resolve_data_dir()
+CONFIG_PATH = DATA_DIR / "config.json"
+CACHE_DIR = DATA_DIR / "cache"
 
 _CONFIG_MUTEX_NAME = "Local\\FluentFolderIconsConfigLock_v1"
 _WAIT_TIMEOUT_MS = 5000
@@ -89,8 +107,8 @@ def _load_config_unlocked() -> Dict:
 
 
 def _save_config_unlocked(data: Dict) -> None:
-    ROOT_DIR.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=".cfg_", suffix=".tmp", dir=str(ROOT_DIR))
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".cfg_", suffix=".tmp", dir=str(DATA_DIR))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
