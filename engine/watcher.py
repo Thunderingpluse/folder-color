@@ -26,7 +26,7 @@ ROOT_DIR = ENGINE_DIR.parent
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
-from state import CONFIG_PATH, list_folder_entries, prune_missing_folders, prune_orphan_cache
+from state import CONFIG_PATH, DATA_DIR, list_folder_entries, prune_missing_folders, prune_orphan_cache
 
 WATCHED_ENGINE_FILES = (
     "compositor.py",
@@ -48,7 +48,7 @@ def _engine_mtime_signature() -> tuple:
             sig.append(0.0)
     return tuple(sig)
 
-LOG_PATH = ROOT_DIR / "watcher.log"
+LOG_PATH = DATA_DIR / "watcher.log"
 MAX_LOG_BYTES = 8192              # Hard 8 KB log file limit
 MAX_IDLE_SECONDS = 15 * 60        # Auto-stop after 15 minutes with no real folder changes
 MAX_SESSION_SECONDS = 30 * 60     # Hard cap: 30 minutes max active runtime per session
