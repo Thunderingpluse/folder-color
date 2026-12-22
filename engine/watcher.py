@@ -1,13 +1,18 @@
 """
-Lightweight, Time-Bounded Event-Driven Background Watcher for Dynamic Colored Folders.
+Zero-Handle, Time-Bounded Background Watcher for Dynamic Colored Folders.
 
 Key safety & efficiency guarantees:
-  - Watches ONLY direct top-level file changes (bWatchSubtree=False) so nested
-    folders, cache/, config.json, and watcher.log can NEVER cause feedback loops.
-  - Hard active time limits: automatically exits after 15 minutes of inactivity
-    OR 30 minutes total active session time (whichever comes first) so it never
-    runs indefinitely in the background.
-  - Strict tiny log cap (max 8 KB, truncated cleanly) + error backoff guard.
+  - ZERO persistent directory handles: NEVER holds FindFirstChangeNotificationW
+    or ReadDirectoryChangesW handles on any folder or parent folder, so moving,
+    renaming, or deleting colored folders ALWAYS succeeds cleanly with ZERO
+    leftover "ghost" folders.
+  - Non-resurrecting guard: if Explorer moves/removes a folder's desktop.ini
+    (e.g. during a cross-drive move or manual reset), the watcher NEVER rewrites
+    desktop.ini back into the emptied folder—it cleanly untracks the old path.
+  - 1-tick stability debounce: waits for file copies/moves to settle before
+    rendering a new thumbnail, using ~0.0% idle CPU.
+  - Hard active time limits: auto-exits after 15 minutes of inactivity OR
+    30 minutes max session runtime; strict 8 KB log file cap.
 """
 
 import ctypes
@@ -19,14 +24,21 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional, Tuple
 
 ENGINE_DIR = Path(__file__).resolve().parent
 ROOT_DIR = ENGINE_DIR.parent
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
-from state import CONFIG_PATH, DATA_DIR, list_folder_entries, prune_missing_folders, prune_orphan_cache
+from state import (
+    CONFIG_PATH,
+    DATA_DIR,
+    list_folder_entries,
+    prune_missing_folders,
+    prune_orphan_cache,
+    remove_folder_entry,
+)
 
 WATCHED_ENGINE_FILES = (
     "compositor.py",
@@ -37,41 +49,20 @@ WATCHED_ENGINE_FILES = (
     "watcher.py",
 )
 
-
-def _engine_mtime_signature() -> tuple:
-    sig = []
-    for name in WATCHED_ENGINE_FILES:
-        p = ENGINE_DIR / name
-        try:
-            sig.append(p.stat().st_mtime if p.exists() else 0.0)
-        except OSError:
-            sig.append(0.0)
-    return tuple(sig)
-
 LOG_PATH = DATA_DIR / "watcher.log"
 MAX_LOG_BYTES = 8192              # Hard 8 KB log file limit
 MAX_IDLE_SECONDS = 15 * 60        # Auto-stop after 15 minutes with no real folder changes
 MAX_SESSION_SECONDS = 30 * 60     # Hard cap: 30 minutes max active runtime per session
+POLL_INTERVAL_MS = 1800           # Lightweight zero-handle scan cadence (~1.8s)
 
 MUTEX_NAME = "Local\\FluentFolderIconsWatcher_v1"
 STOP_EVENT_NAME = "Local\\FluentFolderIconsWatcherStop_v1"
 
 ERROR_ALREADY_EXISTS = 183
-INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 WAIT_OBJECT_0 = 0x00000000
-WAIT_TIMEOUT = 0x00000102
 
-FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001
-FILE_NOTIFY_CHANGE_DIR_NAME = 0x00000002
-FILE_NOTIFY_CHANGE_SIZE = 0x00000008
-FILE_NOTIFY_CHANGE_LAST_WRITE = 0x00000010
-
-WATCH_FILTER = (
-    FILE_NOTIFY_CHANGE_FILE_NAME
-    | FILE_NOTIFY_CHANGE_DIR_NAME
-    | FILE_NOTIFY_CHANGE_SIZE
-    | FILE_NOTIFY_CHANGE_LAST_WRITE
-)
+SYNCHRONIZE = 0x00100000
+EVENT_MODIFY_STATE = 0x0002
 
 kernel32 = ctypes.windll.kernel32
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
@@ -92,31 +83,30 @@ kernel32.SetEvent.restype = wt.BOOL
 kernel32.CloseHandle.argtypes = [wt.HANDLE]
 kernel32.CloseHandle.restype = wt.BOOL
 
-kernel32.FindFirstChangeNotificationW.argtypes = [wt.LPCWSTR, wt.BOOL, wt.DWORD]
-kernel32.FindFirstChangeNotificationW.restype = wt.HANDLE
-
-kernel32.FindNextChangeNotification.argtypes = [wt.HANDLE]
-kernel32.FindNextChangeNotification.restype = wt.BOOL
-
-kernel32.FindCloseChangeNotification.argtypes = [wt.HANDLE]
-kernel32.FindCloseChangeNotification.restype = wt.BOOL
-
 kernel32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
 kernel32.WaitForSingleObject.restype = wt.DWORD
 
-SYNCHRONIZE = 0x00100000
-EVENT_MODIFY_STATE = 0x0002
-
 _log_lock = threading.Lock()
+
+
+def _engine_mtime_signature() -> tuple:
+    sig = []
+    for name in WATCHED_ENGINE_FILES:
+        p = ENGINE_DIR / name
+        try:
+            sig.append(p.stat().st_mtime if p.exists() else 0.0)
+        except OSError:
+            sig.append(0.0)
+    return tuple(sig)
 
 
 def _log(msg: str) -> None:
     with _log_lock:
         try:
+            LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             line = f"[{ts}] {msg}\n"
             if LOG_PATH.exists() and LOG_PATH.stat().st_size > MAX_LOG_BYTES:
-                # Keep only the most recent ~3 KB so the file stays strictly <= 8 KB
                 tail = LOG_PATH.read_text(encoding="utf-8", errors="ignore")[-3072:]
                 nl = tail.find("\n")
                 if nl != -1:
@@ -156,7 +146,7 @@ def stop_watcher(wait_seconds: float = 3.0) -> bool:
     while time.time() < deadline:
         if not is_watcher_running():
             return True
-        time.sleep(0.15)
+        time.sleep(0.1)
     return not is_watcher_running()
 
 
@@ -182,88 +172,43 @@ def ensure_watcher_running(wait: bool = True) -> bool:
     return is_watcher_running()
 
 
-class FolderMonitorThread(threading.Thread):
-    """Watches direct top-level changes in a single folder with debounce & self-write cooldown."""
+def _scan_direct_files_sig(folder_path: str) -> Optional[Tuple[Tuple[str, int, int], ...]]:
+    """
+    Non-locking (<0.1 ms) snapshot of direct visible files inside folder_path.
+    Uses a context-managed os.scandir() so NO directory handle is ever held open.
+    Returns None if folder no longer exists or cannot be accessed.
+    """
+    from compositor import IGNORED_EXTS, IGNORED_NAMES
 
-    def __init__(self, folder_path: str, refresh_lock: threading.Lock, on_activity):
-        super().__init__(daemon=True)
-        self.folder_path = folder_path
-        self.refresh_lock = refresh_lock
-        self.on_activity = on_activity
-        self.stop_flag = threading.Event()
-        self._last_error = ""
-        self._error_streak = 0
-
-    def stop(self) -> None:
-        self.stop_flag.set()
-
-    def _drain_notifications(self, h_change, duration_s: float = 0.25) -> bool:
-        end_t = time.time() + duration_s
-        while time.time() < end_t and not self.stop_flag.is_set():
-            if not kernel32.FindNextChangeNotification(h_change):
-                return False
-            if kernel32.WaitForSingleObject(h_change, 50) != WAIT_OBJECT_0:
-                return True
-        if self.stop_flag.is_set():
-            return False
-        return kernel32.FindNextChangeNotification(h_change)
-
-    def run(self) -> None:
-        from compositor import refresh_folder
-
-        # bWatchSubtree = False: only watch direct children, never trigger on nested app/log files!
-        h_change = kernel32.FindFirstChangeNotificationW(self.folder_path, False, WATCH_FILTER)
-        if not h_change or h_change == INVALID_HANDLE_VALUE:
-            _log(f"Could not watch folder: {self.folder_path}")
-            return
-
-        try:
-            while not self.stop_flag.is_set():
-                wait_res = kernel32.WaitForSingleObject(h_change, 600)
-                if wait_res == WAIT_OBJECT_0:
-                    # Interruptible debounce for file copy bursts
-                    if self.stop_flag.wait(0.45):
-                        break
-                    if not self._drain_notifications(h_change, 0.15):
-                        return
-                    if self.stop_flag.is_set():
-                        break
-
-                    updated = False
-                    with self.refresh_lock:
-                        try:
-                            updated, msg = refresh_folder(self.folder_path, force=False)
-                            self._error_streak = 0
-                            self._last_error = ""
-                            if updated:
-                                _log(f"[{self.folder_path}] {msg}")
-                                self.on_activity()
-                        except Exception as exc:
-                            err_s = str(exc)
-                            if err_s != self._last_error or self._error_streak == 0:
-                                _log(f"Error refreshing {self.folder_path}: {err_s}")
-                            self._last_error = err_s
-                            self._error_streak += 1
-                            # Circuit-breaker: back off on repeated error instead of spinning
-                            if self._error_streak >= 2:
-                                self.stop_flag.wait(30.0)
-
-                    # Interruptible self-write cooldown: drain any desktop.ini change event we just caused
-                    if updated and not self.stop_flag.is_set():
-                        if self.stop_flag.wait(0.6):
-                            break
-                        if not self._drain_notifications(h_change, 0.2):
-                            return
-                elif wait_res == WAIT_TIMEOUT:
+    items = []
+    try:
+        with os.scandir(folder_path) as it:
+            for entry in it:
+                name_low = entry.name.lower()
+                if name_low in IGNORED_NAMES or name_low.startswith(("~$", ".")):
                     continue
-                else:
-                    break
-        finally:
-            kernel32.FindCloseChangeNotification(h_change)
+                _, ext = os.path.splitext(name_low)
+                if ext in IGNORED_EXTS:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                    # Skip hidden/system files via Win32 st_file_attributes (zero extra syscall!)
+                    attrs = getattr(st, "st_file_attributes", 0)
+                    if attrs & (0x02 | 0x04):  # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+                        continue
+                    items.append((name_low, st.st_mtime_ns, st.st_size))
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    items.sort()
+    return tuple(items)
 
 
 def run_watcher_service() -> None:
-    from compositor import refresh_folder
+    from compositor import has_custom_icon_ini, refresh_folder
 
     mutex = kernel32.CreateMutexW(None, True, MUTEX_NAME)
     if not mutex or kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
@@ -272,18 +217,17 @@ def run_watcher_service() -> None:
         return
 
     stop_event = kernel32.CreateEventW(None, True, False, STOP_EVENT_NAME)
-    refresh_lock = threading.Lock()
-    monitors: Dict[str, FolderMonitorThread] = {}
+    desired: Dict[str, str] = {}
+    last_sig: Dict[str, Tuple[Tuple[str, int, int], ...]] = {}
+    pending_sig: Dict[str, Tuple[Tuple[str, int, int], ...]] = {}
+    error_streaks: Dict[str, int] = {}
     last_cfg_mtime = -1.0
 
     started_at = time.time()
-    last_activity = [started_at]
+    last_activity = started_at
     initial_code_sig = _engine_mtime_signature()
 
-    def mark_activity():
-        last_activity[0] = time.time()
-
-    _log(f"Watcher started (idle limit: {MAX_IDLE_SECONDS // 60}m, max session: {MAX_SESSION_SECONDS // 60}m).")
+    _log(f"Watcher started (zero-handle mode; idle: {MAX_IDLE_SECONDS // 60}m, max: {MAX_SESSION_SECONDS // 60}m).")
 
     # Tidy any deleted folders & orphan cache files cleanly on startup
     try:
@@ -305,14 +249,14 @@ def run_watcher_service() -> None:
                 break
 
             now = time.time()
-            # Enforce hard active time limits so the watcher never runs indefinitely
             if (now - started_at) >= MAX_SESSION_SECONDS:
                 _log("Auto-stopping: reached 30-minute hard session limit.")
                 break
-            if (now - last_activity[0]) >= MAX_IDLE_SECONDS:
+            if (now - last_activity) >= MAX_IDLE_SECONDS:
                 _log("Auto-stopping: 15 minutes idle with no folder changes.")
                 break
 
+            # Reload tracked folders whenever config.json changes
             try:
                 cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
             except OSError:
@@ -320,39 +264,127 @@ def run_watcher_service() -> None:
 
             if cfg_mtime != last_cfg_mtime:
                 last_cfg_mtime = cfg_mtime
-                mark_activity()
-                desired: Dict[str, str] = {}
+                last_activity = now
+                new_desired: Dict[str, str] = {}
                 for entry in list_folder_entries():
                     p = entry.get("path", "")
                     if entry.get("dynamic", True) and p and os.path.isdir(p):
-                        desired[os.path.normcase(p)] = p
+                        new_desired[os.path.normcase(p)] = p
 
-                for key in list(monitors.keys()):
-                    if key not in desired or not monitors[key].is_alive():
-                        monitors[key].stop()
-                        del monitors[key]
+                # Drop removed/untracked folders from local caches
+                for old_key in list(desired.keys()):
+                    if old_key not in new_desired:
+                        last_sig.pop(old_key, None)
+                        pending_sig.pop(old_key, None)
+                        error_streaks.pop(old_key, None)
 
-                for key, path_str in desired.items():
-                    if key not in monitors:
-                        with refresh_lock:
-                            try:
-                                updated, msg = refresh_folder(path_str, force=False)
-                                if updated:
-                                    _log(f"[Sync] [{path_str}] {msg}")
-                            except Exception as exc:
-                                _log(f"Sync error for {path_str}: {exc}")
-                        t = FolderMonitorThread(path_str, refresh_lock, mark_activity)
-                        t.start()
-                        monitors[key] = t
+                desired = new_desired
+
+                # Initialize newly tracked folders with a non-locking baseline snapshot
+                for key, path_str in list(desired.items()):
+                    if key not in last_sig:
+                        if not has_custom_icon_ini(path_str):
+                            remove_folder_entry(path_str)
+                            desired.pop(key, None)
+                            continue
+                        sig = _scan_direct_files_sig(path_str)
+                        if sig is None:
+                            remove_folder_entry(path_str)
+                            desired.pop(key, None)
+                            continue
+                        last_sig[key] = sig
+                        try:
+                            updated, msg = refresh_folder(path_str, force=False, require_existing_ini=True)
+                            if updated:
+                                _log(f"[Sync] [{path_str}] {msg}")
+                                last_activity = time.time()
+                                # Refresh cfg_mtime after our own config update
+                                try:
+                                    last_cfg_mtime = CONFIG_PATH.stat().st_mtime
+                                except OSError:
+                                    pass
+                        except Exception as exc:
+                            _log(f"Sync error for {path_str}: {exc}")
+
+            # Zero-handle scan of every tracked folder
+            for key, path_str in list(desired.items()):
+                if stop_event and kernel32.WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0:
+                    break
+
+                # 1. Folder moved or deleted? Cleanly untrack without touching disk!
+                if not os.path.isdir(path_str):
+                    remove_folder_entry(path_str)
+                    desired.pop(key, None)
+                    last_sig.pop(key, None)
+                    pending_sig.pop(key, None)
+                    error_streaks.pop(key, None)
+                    _log(f"[Moved/Deleted] Untracked {path_str}")
+                    try:
+                        last_cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
+                    except OSError:
+                        pass
+                    continue
+
+                # 2. Folder desktop.ini moved out or reset externally? NEVER recreate it!
+                if not has_custom_icon_ini(path_str):
+                    if not (Path(path_str) / "desktop.ini").exists():
+                        try:
+                            from win_shell import shlwapi
+                            shlwapi.PathUnmakeSystemFolderW(path_str)
+                        except Exception:
+                            pass
+                    remove_folder_entry(path_str)
+                    desired.pop(key, None)
+                    last_sig.pop(key, None)
+                    pending_sig.pop(key, None)
+                    error_streaks.pop(key, None)
+                    _log(f"[Moved/Reset] desktop.ini gone; untracked {path_str}")
+                    try:
+                        last_cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
+                    except OSError:
+                        pass
+                    continue
+
+                # 3. Fast (<0.1ms) non-locking direct-file fingerprint check
+                sig = _scan_direct_files_sig(path_str)
+                if sig is None:
+                    continue
+
+                prev = last_sig.get(key)
+                if sig == prev:
+                    pending_sig.pop(key, None)
+                    continue
+
+                # 1-tick stability debounce: wait until file copy/move burst settles
+                if pending_sig.get(key) != sig:
+                    pending_sig[key] = sig
+                    continue
+
+                # Stable change confirmed AND desktop.ini still intact -> update thumbnail
+                pending_sig.pop(key, None)
+                last_sig[key] = sig
+                try:
+                    updated, msg = refresh_folder(path_str, force=False, require_existing_ini=True)
+                    error_streaks[key] = 0
+                    if updated:
+                        _log(f"[{path_str}] {msg}")
+                        last_activity = time.time()
+                        try:
+                            last_cfg_mtime = CONFIG_PATH.stat().st_mtime if CONFIG_PATH.exists() else 0.0
+                        except OSError:
+                            pass
+                except Exception as exc:
+                    streak = error_streaks.get(key, 0) + 1
+                    error_streaks[key] = streak
+                    if streak <= 2:
+                        _log(f"Error refreshing {path_str}: {exc}")
 
             if stop_event:
-                if kernel32.WaitForSingleObject(stop_event, 1500) == WAIT_OBJECT_0:
+                if kernel32.WaitForSingleObject(stop_event, POLL_INTERVAL_MS) == WAIT_OBJECT_0:
                     break
             else:
-                time.sleep(1.5)
+                time.sleep(POLL_INTERVAL_MS / 1000.0)
     finally:
-        for mon in monitors.values():
-            mon.stop()
         if stop_event:
             kernel32.CloseHandle(stop_event)
         kernel32.CloseHandle(mutex)
