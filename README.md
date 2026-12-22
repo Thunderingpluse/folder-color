@@ -13,7 +13,7 @@ High-resolution **Windows 11 Fluent colored folder icons** with **automatic live
   - Toggle **Glass / Translucent** with a silky grain-free 9-level **Clear → Frosted** WinUI 3 slider.
   - Selecting any preset color cleanly switches back to Solid; Glass is accessed exclusively via **Custom Color...**.
 - **Native Windows 11 & Windows 10 Integration** — Appears directly on the first right-click in Windows 11 (`IExplorerCommand` + Sparse MSIX) and in the Classic menu on Windows 10/11. Hidden from the Start Menu (`AppListEntry="none"`).
-- **Safe & Lightweight** — Zero telemetry, 100% offline, safe `desktop.ini` reset (preserves Windows special-folder metadata like Desktop/Documents/Pictures), and a time-bounded event-driven watcher (auto-stops after 15m idle / 30m max, capped 8 KB log).
+- **Safe & Lightweight** — Zero telemetry, 100% offline, safe `desktop.ini` reset (preserves Windows special-folder metadata like Desktop/Documents/Pictures), and a time-bounded zero-handle watcher (never locks folders during move/rename/delete, auto-stops after 15m idle / 30m max, capped 8 KB log).
 
 ---
 
