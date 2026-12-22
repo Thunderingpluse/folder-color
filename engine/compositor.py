@@ -41,11 +41,26 @@ from state import (
     upsert_folder_entry,
 )
 from win_shell import (
+    _read_desktop_ini,
     apply_folder_icon,
     get_shell_thumbnail,
     is_hidden_or_system,
     reset_folder_icon,
+    shlwapi,
 )
+
+
+def has_custom_icon_ini(folder_path: str | Path) -> bool:
+    """Return True iff folder_path still has a desktop.ini specifying an IconResource/IconFile."""
+    ini_path = Path(folder_path) / "desktop.ini"
+    if not ini_path.is_file():
+        return False
+    try:
+        txt, _ = _read_desktop_ini(ini_path)
+        low = txt.lower()
+        return ("iconresource=" in low) or ("iconfile=" in low)
+    except OSError:
+        return False
 
 IGNORED_NAMES = {
     "desktop.ini",
@@ -306,15 +321,29 @@ def refresh_folder(
     glass_blur: Optional[int] = None,
     force: bool = False,
     preapplied_ico: Optional[str] = None,
+    require_existing_ini: bool = False,
 ) -> Tuple[bool, str]:
     """
     Apply or refresh a colored folder icon (solid or glass, static or dynamic).
+
+    When require_existing_ini=True (used by the background watcher), if the
+    folder's desktop.ini was moved or deleted externally, we NEVER recreate it
+    (preventing ghost empty folders during moves) and instead untrack the path.
 
     Returns (updated: bool, message: str).
     """
     abs_folder = os.path.abspath(str(folder_path))
     if not os.path.isdir(abs_folder):
+        if require_existing_ini:
+            remove_folder_entry(abs_folder)
         return False, f"Folder does not exist: {abs_folder}"
+
+    if require_existing_ini and not has_custom_icon_ini(abs_folder):
+        # Clear Read-Only system-folder flag if no desktop.ini remains so moves/rmdir never hit WinError 5
+        if not (Path(abs_folder) / "desktop.ini").exists():
+            shlwapi.PathUnmakeSystemFolderW(abs_folder)
+        remove_folder_entry(abs_folder)
+        return False, "Folder icon moved or removed externally; untracked."
 
     existing = get_folder_entry(abs_folder)
     is_refresh_only = color_key is None
