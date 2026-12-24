@@ -11,5 +11,9 @@ cl.exe /nologo /O2 /MT /EHsc /DUNICODE /D_UNICODE FluentQuickApply.cpp FluentFol
 if errorlevel 1 exit /b 1
 cl.exe /nologo /O2 /MT /EHsc /DUNICODE /D_UNICODE FolderColorWatcher.cpp FluentFolder.res /Fe:FolderColorWatcher.exe /link /SUBSYSTEM:WINDOWS shell32.lib
 if errorlevel 1 exit /b 1
+set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+set "WPF=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
+"%CSC%" /nologo /target:winexe /optimize+ /warn:4 /out:FluentColorFlyout.exe /win32icon:..\icons\Purple.ico /r:"%WPF%\PresentationFramework.dll" /r:"%WPF%\PresentationCore.dll" /r:"%WPF%\WindowsBase.dll" /r:System.Xaml.dll /r:System.Windows.Forms.dll FluentColorFlyout.cs
+if errorlevel 1 exit /b 1
 del /q *.obj *.exp *.lib *.res 2>nul
 echo BUILD_SUCCESS
