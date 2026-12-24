@@ -83,10 +83,14 @@ static std::wstring GetRootDir() {
     return (pos == std::wstring::npos) ? dllDir : dllDir.substr(0, pos);
 }
 
+static bool IsStorePackageRoot(const std::wstring& rootDir) {
+    return StrStrIW(rootDir.c_str(), L"WindowsApps") != nullptr;
+}
+
 static std::wstring GetDataDir(const std::wstring& rootDir) {
-    // When packaged inside Microsoft Store read-only WindowsApps, store all mutable state
-    // and persistent preset icon copies in %LOCALAPPDATA%\FolderColorData
-    if (StrStrIW(rootDir.c_str(), L"WindowsApps") != nullptr) {
+    // When packaged inside Microsoft Store read-only WindowsApps, store all mutable state,
+    // staged executable runtime, and persistent preset icon copies in %LOCALAPPDATA%\FolderColorData
+    if (IsStorePackageRoot(rootDir)) {
         wchar_t localApp[MAX_PATH * 2] = {};
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, _countof(localApp));
         if (n > 0 && n < _countof(localApp)) {
@@ -96,6 +100,97 @@ static std::wstring GetDataDir(const std::wstring& rootDir) {
         }
     }
     return rootDir;
+}
+
+static std::wstring GetPackageFolderName(const std::wstring& rootDir) {
+    std::wstring trimmed = rootDir;
+    while (!trimmed.empty() && (trimmed.back() == L'\\' || trimmed.back() == L'/'))
+        trimmed.pop_back();
+    size_t pos = trimmed.find_last_of(L"\\/");
+    return (pos == std::wstring::npos) ? trimmed : trimmed.substr(pos + 1);
+}
+
+static bool IsStoreRuntimeStaged(const std::wstring& rootDir, const std::wstring& dataDir) {
+    if (!IsStorePackageRoot(rootDir) || dataDir == rootDir) return true;
+    std::wstring pyw = dataDir + L"\\runtime\\pythonw.exe";
+    std::wstring fly = dataDir + L"\\shell_ext\\FluentColorFlyout.exe";
+    if (GetFileAttributesW(pyw.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(fly.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    std::wstring markerPath = dataDir + L"\\.staged_pkg";
+    HANDLE hFile = CreateFileW(markerPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) return false;
+    char buf[512] = {};
+    DWORD rb = 0;
+    BOOL ok = ReadFile(hFile, buf, sizeof(buf) - 1, &rb, nullptr);
+    CloseHandle(hFile);
+    if (!ok || rb == 0) return false;
+    std::string s(buf, rb);
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ')) s.pop_back();
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring recorded(wlen, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &recorded[0], wlen);
+    return _wcsicmp(recorded.c_str(), GetPackageFolderName(rootDir).c_str()) == 0;
+}
+
+static void CopyDirRecursiveSilent(const std::wstring& srcDir, const std::wstring& dstDir, bool recurseSubdirs) {
+    CreateDirectoryW(dstDir.c_str(), nullptr);
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW((srcDir + L"\\*").c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        std::wstring sp = srcDir + L"\\" + fd.cFileName;
+        std::wstring dp = dstDir + L"\\" + fd.cFileName;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (recurseSubdirs) CopyDirRecursiveSilent(sp, dp, true);
+        } else {
+            CopyFileW(sp.c_str(), dp.c_str(), FALSE);
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+}
+
+static void EnsureStoreRuntimeStaged(const std::wstring& rootDir, const std::wstring& dataDir) {
+    if (!IsStorePackageRoot(rootDir) || dataDir == rootDir) return;
+    if (IsStoreRuntimeStaged(rootDir, dataDir)) return;
+
+    HANDLE hMtx = CreateMutexW(nullptr, FALSE, L"Local\\FolderColorStoreStageLock_v1");
+    if (hMtx) WaitForSingleObject(hMtx, 30000);
+    if (!IsStoreRuntimeStaged(rootDir, dataDir)) {
+        CreateDirectoryW(dataDir.c_str(), nullptr);
+        CopyDirRecursiveSilent(rootDir + L"\\runtime", dataDir + L"\\runtime", true);
+        CopyDirRecursiveSilent(rootDir + L"\\engine", dataDir + L"\\engine", true);
+        CopyDirRecursiveSilent(rootDir + L"\\assets", dataDir + L"\\assets", true);
+        CopyDirRecursiveSilent(rootDir + L"\\icons", dataDir + L"\\icons", false);
+        CreateDirectoryW((dataDir + L"\\shell_ext").c_str(), nullptr);
+        const wchar_t* exes[] = { L"FluentColorFlyout.exe", L"FluentQuickApply.exe", L"FolderColorWatcher.exe" };
+        for (const wchar_t* ex : exes) {
+            std::wstring sp = rootDir + L"\\shell_ext\\" + ex;
+            std::wstring dp = dataDir + L"\\shell_ext\\" + ex;
+            if (GetFileAttributesW(sp.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                CopyFileW(sp.c_str(), dp.c_str(), FALSE);
+            }
+        }
+        std::wstring pkgName = GetPackageFolderName(rootDir);
+        int u8len = WideCharToMultiByte(CP_UTF8, 0, pkgName.c_str(), (int)pkgName.size(), nullptr, 0, nullptr, nullptr);
+        if (u8len > 0) {
+            std::string u8(u8len, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, pkgName.c_str(), (int)pkgName.size(), &u8[0], u8len, nullptr, nullptr);
+            HANDLE hOut = CreateFileW((dataDir + L"\\.staged_pkg").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (hOut != INVALID_HANDLE_VALUE) {
+                DWORD wb = 0;
+                WriteFile(hOut, u8.data(), (DWORD)u8.size(), &wb, nullptr);
+                CloseHandle(hOut);
+            }
+        }
+    }
+    if (hMtx) {
+        ReleaseMutex(hMtx);
+        CloseHandle(hMtx);
+    }
 }
 
 static std::wstring EnsurePersistentPresetIco(const std::wstring& rootDir, const std::wstring& cleanIco) {
@@ -235,6 +330,54 @@ static bool IsSameSolidDynamicAlreadyActive(const std::wstring& rootDir, const s
     return sameColor && isSolid;
 }
 
+static bool HasNonIconIniKeys(const std::wstring& iniPath) {
+    if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    wchar_t secNames[4096] = {};
+    DWORD secLen = GetPrivateProfileSectionNamesW(secNames, _countof(secNames), iniPath.c_str());
+    if (secLen == 0) return false;
+
+    const wchar_t* sec = secNames;
+    while (*sec) {
+        bool isShellInfo = (_wcsicmp(sec, L".ShellClassInfo") == 0);
+        wchar_t kvBuf[4096] = {};
+        if (GetPrivateProfileSectionW(sec, kvBuf, _countof(kvBuf), iniPath.c_str()) > 0) {
+            const wchar_t* entry = kvBuf;
+            while (*entry) {
+                if (!isShellInfo) return true;
+                const wchar_t* eq = wcschr(entry, L'=');
+                std::wstring key = eq ? std::wstring(entry, eq - entry) : std::wstring(entry);
+                if (_wcsicmp(key.c_str(), L"IconResource") != 0 &&
+                    _wcsicmp(key.c_str(), L"IconFile") != 0 &&
+                    _wcsicmp(key.c_str(), L"IconIndex") != 0 &&
+                    _wcsicmp(key.c_str(), L"ConfirmFileOp") != 0) {
+                    return true;
+                }
+                entry += wcslen(entry) + 1;
+            }
+        }
+        sec += wcslen(sec) + 1;
+    }
+    return false;
+}
+
+static void FinalizeDesktopIni(const std::wstring& iniPath, bool isSpecialFolder) {
+    if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    if (isSpecialFolder) {
+        SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        return;
+    }
+    // Normal user folder: add ConfirmFileOp=0 and keep HIDDEN only (no SYSTEM bit)
+    // so Windows renders the exact icon without 'desktop.ini is a system file' delete prompts.
+    SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    WritePrivateProfileStringW(L".ShellClassInfo", L"ConfirmFileOp", L"0", iniPath.c_str());
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, iniPath.c_str());
+    SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_HIDDEN);
+}
+
 static bool ApplyPresetIconInstant(const std::wstring& rootDir, const std::wstring& folderPath, const std::wstring& icoPath, const std::wstring& slug) {
     // Strip optional ",0" index suffix
     std::wstring cleanIco = icoPath;
@@ -251,6 +394,9 @@ static bool ApplyPresetIconInstant(const std::wstring& rootDir, const std::wstri
         return false;
     }
 
+    std::wstring iniPath = BuildDesktopIniPath(folderPath);
+    bool isSpecialFolder = HasNonIconIniKeys(iniPath);
+
     SHFOLDERCUSTOMSETTINGS fcs = {};
     fcs.dwSize = sizeof(fcs);
     fcs.dwMask = FCSM_ICONFILE;
@@ -259,6 +405,7 @@ static bool ApplyPresetIconInstant(const std::wstring& rootDir, const std::wstri
     fcs.iIconIndex = 0;
 
     SHGetSetFolderCustomSettings(&fcs, folderPath.c_str(), FCS_FORCEWRITE);
+    FinalizeDesktopIni(iniPath, isSpecialFolder);
     SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, folderPath.c_str(), nullptr);
     SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, folderPath.c_str(), nullptr);
     return true;
@@ -272,6 +419,7 @@ static void ResetFolderIconInstant(const std::wstring& folderPath) {
         WritePrivateProfileStringW(L".ShellClassInfo", L"IconResource", nullptr, iniPath.c_str());
         WritePrivateProfileStringW(L".ShellClassInfo", L"IconFile", nullptr, iniPath.c_str());
         WritePrivateProfileStringW(L".ShellClassInfo", L"IconIndex", nullptr, iniPath.c_str());
+        WritePrivateProfileStringW(L".ShellClassInfo", L"ConfirmFileOp", nullptr, iniPath.c_str());
         WritePrivateProfileStringW(nullptr, nullptr, nullptr, iniPath.c_str());
 
         bool hasOtherKeys = false;
@@ -326,6 +474,43 @@ static void LaunchSilentProcess(const std::wstring& exe, const std::wstring& arg
             &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+    }
+}
+
+struct StagedLaunchParams {
+    std::wstring rootDir;
+    std::wstring dataDir;
+    std::wstring exePath;
+    std::wstring args;
+    std::wstring workDir;
+};
+
+static DWORD WINAPI StagedLaunchThreadProc(LPVOID lpParam) {
+    StagedLaunchParams* p = static_cast<StagedLaunchParams*>(lpParam);
+    if (p) {
+        EnsureStoreRuntimeStaged(p->rootDir, p->dataDir);
+        LaunchSilentProcess(p->exePath, p->args, p->workDir);
+        delete p;
+    }
+    InterlockedDecrement(&g_cDllRef);
+    return 0;
+}
+
+static void LaunchWithAutoStage(const std::wstring& rootDir, const std::wstring& exePath, const std::wstring& args, const std::wstring& workDir) {
+    std::wstring dataDir = GetDataDir(rootDir);
+    if (!IsStorePackageRoot(rootDir) || IsStoreRuntimeStaged(rootDir, dataDir)) {
+        LaunchSilentProcess(exePath, args, workDir);
+        return;
+    }
+    StagedLaunchParams* params = new (std::nothrow) StagedLaunchParams{ rootDir, dataDir, exePath, args, workDir };
+    if (!params) return;
+    InterlockedIncrement(&g_cDllRef);
+    HANDLE hThread = CreateThread(nullptr, 0, StagedLaunchThreadProc, params, 0, nullptr);
+    if (hThread) {
+        CloseHandle(hThread);
+    } else {
+        InterlockedDecrement(&g_cDllRef);
+        delete params;
     }
 }
 
@@ -476,18 +661,21 @@ public:
 
         std::wstring dllDir = GetDllDir();
         std::wstring rootDir = GetRootDir();
-        std::wstring pythonw = ReadPythonwPath();
-        std::wstring cliPy = rootDir + L"\\engine\\cli.py";
+        std::wstring execRoot = IsStorePackageRoot(rootDir) ? GetDataDir(rootDir) : rootDir;
+        std::wstring pythonw = IsStorePackageRoot(rootDir) ? (execRoot + L"\\runtime\\pythonw.exe") : ReadPythonwPath();
+        std::wstring cliPy = execRoot + L"\\engine\\cli.py";
 
         if (m_action == SubAction::OpenPicker) {
             POINT pt = {};
             GetCursorPos(&pt);
-            std::wstring flyoutExe = dllDir + L"\\FluentColorFlyout.exe";
+            std::wstring flyoutExe = IsStorePackageRoot(rootDir)
+                ? (execRoot + L"\\shell_ext\\FluentColorFlyout.exe")
+                : (dllDir + L"\\FluentColorFlyout.exe");
             std::wstring args = L"--pos " + std::to_wstring(pt.x) + L" " + std::to_wstring(pt.y);
             for (const auto& folder : folders) {
                 args += L" " + QuoteArg(folder);
             }
-            LaunchSilentProcess(flyoutExe, args, rootDir);
+            LaunchWithAutoStage(rootDir, flyoutExe, args, execRoot);
             return S_OK;
         }
 
@@ -497,14 +685,14 @@ public:
             for (const auto& folder : folders) {
                 args += L" " + QuoteArg(folder);
             }
-            LaunchSilentProcess(pythonw, args, rootDir);
+            LaunchWithAutoStage(rootDir, pythonw, args, execRoot);
         } else if (m_action == SubAction::Reset) {
             std::wstring args = QuoteArg(cliPy) + L" reset-batch --already-reset";
             for (const auto& folder : folders) {
                 ResetFolderIconInstant(folder);
                 args += L" " + QuoteArg(folder);
             }
-            LaunchSilentProcess(pythonw, args, rootDir);
+            LaunchWithAutoStage(rootDir, pythonw, args, execRoot);
         } else if (m_action == SubAction::ApplyColor) {
             std::wstring cleanIco = m_iconPath;
             size_t comma = cleanIco.rfind(L',');
@@ -525,7 +713,7 @@ public:
             if (allPreapplied && !persistentIco.empty()) {
                 args += L" --preapplied-ico " + QuoteArg(persistentIco);
             }
-            LaunchSilentProcess(pythonw, args, rootDir);
+            LaunchWithAutoStage(rootDir, pythonw, args, execRoot);
         }
         return S_OK;
     }
