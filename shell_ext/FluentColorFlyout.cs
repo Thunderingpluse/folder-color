@@ -16,6 +16,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -34,8 +35,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Folder Color Picker & Dynamic Thumbnails")]
 [assembly: AssemblyProduct("Folder Color")]
 [assembly: AssemblyCompany("Folder Color")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyFileVersion("1.0.6.0")]
 
 namespace FluentColorFlyoutApp
 {
@@ -45,6 +46,7 @@ namespace FluentColorFlyoutApp
         public static void Main(string[] args)
         {
             int? anchorX = null, anchorY = null;
+            bool forceSettings = false;
             var folders = new List<string>();
 
             if (args != null)
@@ -61,6 +63,10 @@ namespace FluentColorFlyoutApp
                         }
                         i += 2;
                     }
+                    else if (string.Equals(args[i], "--settings", StringComparison.OrdinalIgnoreCase))
+                    {
+                        forceSettings = true;
+                    }
                     else
                     {
                         string cand = args[i].Trim().Trim('"');
@@ -72,8 +78,16 @@ namespace FluentColorFlyoutApp
 
             var app = new Application();
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-            var win = new FlyoutWindow(folders, anchorX, anchorY);
-            app.Run(win);
+            if (forceSettings || folders.Count == 0)
+            {
+                var cc = new ControlCenterWindow();
+                app.Run(cc);
+            }
+            else
+            {
+                var win = new FlyoutWindow(folders, anchorX, anchorY);
+                app.Run(win);
+            }
         }
     }
 
@@ -388,6 +402,12 @@ namespace FluentColorFlyoutApp
             _dataDir = _isStorePackage
                 ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FolderColorData")
                 : _rootDir;
+            if (_isStorePackage)
+            {
+                // Stage portable runtime & engine out of read-only WindowsApps to prevent 0xc0000022
+                StoreRuntimeStager.EnsureStaged(_rootDir, _dataDir, null);
+                _rootDir = _dataDir;
+            }
             _pythonwExe = ResolvePythonExe(true);
             _pythonExe = ResolvePythonExe(false);
             _darkMode = NativeWin11.IsWindowsDarkMode();
@@ -1127,6 +1147,14 @@ namespace FluentColorFlyoutApp
                 _optionsPopup.IsOpen = false;
                 RunBackgroundPython(_pythonExe, Quote(cPy) + (on ? " uninstall" : " install"));
             });
+            AddMenuSeparator();
+            AddMenuAction("Folder Color Settings...", () =>
+            {
+                _optionsPopup.IsOpen = false;
+                string exe = System.IO.Path.Combine(_rootDir, "shell_ext", "FluentColorFlyout.exe");
+                if (!File.Exists(exe)) exe = Process.GetCurrentProcess().MainModule.FileName;
+                UnpackagedLauncher.Run(exe, "--settings", _rootDir, false, false, 5000);
+            });
         }
 
         private void AddMenuToggle(string label, bool isChecked, Action onClick)
@@ -1602,13 +1630,20 @@ namespace FluentColorFlyoutApp
             {
                 try
                 {
-                    var psi = new ProcessStartInfo(exe, argLine)
+                    if (_isStorePackage)
                     {
-                        WorkingDirectory = _rootDir,
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                    using (var p = Process.Start(psi)) p.WaitForExit(20000);
+                        UnpackagedLauncher.Run(exe, argLine, _rootDir, true, true, 20000);
+                    }
+                    else
+                    {
+                        var psi = new ProcessStartInfo(exe, argLine)
+                        {
+                            WorkingDirectory = _rootDir,
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        };
+                        using (var p = Process.Start(psi)) p.WaitForExit(20000);
+                    }
                 }
                 catch { }
             });
@@ -2101,6 +2136,942 @@ namespace FluentColorFlyoutApp
             sb.Append('\\', backslashes * 2);
             sb.Append('"');
             return sb.ToString();
+        }
+    }
+
+    // =========================================================================
+    // Store Runtime Stager + Unpackaged Breakaway Launcher + Control Center UI
+    // =========================================================================
+    internal static class StoreRuntimeStager
+    {
+        public static string FindPackageRoot()
+        {
+            string exeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
+            if (Directory.Exists(System.IO.Path.Combine(exeDir, "engine"))) return exeDir;
+            string parent = System.IO.Path.GetDirectoryName(exeDir);
+            if (!string.IsNullOrEmpty(parent) && Directory.Exists(System.IO.Path.Combine(parent, "engine"))) return parent;
+            return exeDir;
+        }
+
+        public static bool IsWindowsAppsPath(string path)
+        {
+            return !string.IsNullOrEmpty(path) && path.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static string GetDataDir(string pkgRoot)
+        {
+            if (IsWindowsAppsPath(pkgRoot))
+            {
+                return System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "FolderColorData");
+            }
+            return pkgRoot;
+        }
+
+        public static string GetPkgMarkerName(string pkgRoot)
+        {
+            return System.IO.Path.GetFileName(pkgRoot.TrimEnd('\\', '/'));
+        }
+
+        public static bool IsAlreadyStaged(string pkgRoot, string dataDir)
+        {
+            if (!IsWindowsAppsPath(pkgRoot) || string.Equals(pkgRoot, dataDir, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!File.Exists(System.IO.Path.Combine(dataDir, "runtime", "python.exe")) ||
+                !File.Exists(System.IO.Path.Combine(dataDir, "runtime", "pythonw.exe")) ||
+                !File.Exists(System.IO.Path.Combine(dataDir, "shell_ext", "FluentColorFlyout.exe")) ||
+                !File.Exists(System.IO.Path.Combine(dataDir, "engine", "cli.py")))
+                return false;
+
+            string markerPath = System.IO.Path.Combine(dataDir, ".staged_pkg");
+            if (!File.Exists(markerPath)) return false;
+            try
+            {
+                string recorded = File.ReadAllText(markerPath, Encoding.UTF8).Trim();
+                return string.Equals(recorded, GetPkgMarkerName(pkgRoot), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        public static void EnsureStaged(string pkgRoot, string dataDir, Action<int, string> onProgress)
+        {
+            if (IsAlreadyStaged(pkgRoot, dataDir))
+            {
+                if (onProgress != null) onProgress(100, "Portable runtime ready.");
+                return;
+            }
+
+            bool createdNew;
+            using (var mtx = new Mutex(false, @"Local\FolderColorStoreStageLock_v1", out createdNew))
+            {
+                bool locked = false;
+                try
+                {
+                    try { locked = mtx.WaitOne(30000); }
+                    catch (AbandonedMutexException) { locked = true; }
+
+                    if (IsAlreadyStaged(pkgRoot, dataDir))
+                    {
+                        if (onProgress != null) onProgress(100, "Portable runtime ready.");
+                        return;
+                    }
+
+                    Directory.CreateDirectory(dataDir);
+                    var copyJobs = new List<Tuple<string, string>>();
+
+                    Action<string, string, bool> collect = null;
+                    collect = (srcDir, dstDir, recurse) =>
+                    {
+                        if (!Directory.Exists(srcDir)) return;
+                        foreach (string f in Directory.GetFiles(srcDir))
+                        {
+                            copyJobs.Add(Tuple.Create(f, System.IO.Path.Combine(dstDir, System.IO.Path.GetFileName(f))));
+                        }
+                        if (recurse)
+                        {
+                            foreach (string sub in Directory.GetDirectories(srcDir))
+                            {
+                                string name = System.IO.Path.GetFileName(sub);
+                                collect(sub, System.IO.Path.Combine(dstDir, name), true);
+                            }
+                        }
+                    };
+
+                    collect(System.IO.Path.Combine(pkgRoot, "runtime"), System.IO.Path.Combine(dataDir, "runtime"), true);
+                    collect(System.IO.Path.Combine(pkgRoot, "engine"), System.IO.Path.Combine(dataDir, "engine"), true);
+                    collect(System.IO.Path.Combine(pkgRoot, "assets"), System.IO.Path.Combine(dataDir, "assets"), true);
+                    collect(System.IO.Path.Combine(pkgRoot, "icons"), System.IO.Path.Combine(dataDir, "icons"), false);
+
+                    string extSrc = System.IO.Path.Combine(pkgRoot, "shell_ext");
+                    string extDst = System.IO.Path.Combine(dataDir, "shell_ext");
+                    foreach (string exe in new[] { "FluentColorFlyout.exe", "FluentQuickApply.exe", "FolderColorWatcher.exe" })
+                    {
+                        string sp = System.IO.Path.Combine(extSrc, exe);
+                        if (File.Exists(sp))
+                            copyJobs.Add(Tuple.Create(sp, System.IO.Path.Combine(extDst, exe)));
+                    }
+
+                    int total = Math.Max(1, copyJobs.Count);
+                    for (int i = 0; i < copyJobs.Count; i++)
+                    {
+                        string src = copyJobs[i].Item1;
+                        string dst = copyJobs[i].Item2;
+                        string parent = System.IO.Path.GetDirectoryName(dst);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        try
+                        {
+                            File.Copy(src, dst, true);
+                        }
+                        catch
+                        {
+                            try
+                            {
+                                string old = dst + ".old";
+                                if (File.Exists(old)) File.Delete(old);
+                                if (File.Exists(dst)) File.Move(dst, old);
+                                File.Copy(src, dst, true);
+                            }
+                            catch { }
+                        }
+
+                        if (onProgress != null && (i % 40 == 0 || i == copyJobs.Count - 1))
+                        {
+                            int pct = (int)Math.Round(100.0 * (i + 1) / total);
+                            onProgress(pct, string.Format("Preparing local runtime ({0}/{1})...", i + 1, total));
+                        }
+                    }
+
+                    File.WriteAllText(
+                        System.IO.Path.Combine(dataDir, ".staged_pkg"),
+                        GetPkgMarkerName(pkgRoot),
+                        new UTF8Encoding(false));
+                }
+                finally
+                {
+                    if (locked)
+                    {
+                        try { mtx.ReleaseMutex(); } catch { }
+                    }
+                }
+            }
+        }
+    }
+
+    internal static class UnpackagedLauncher
+    {
+        private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+        private const uint CREATE_NO_WINDOW = 0x08000000;
+        private const int PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY = 0x00020012;
+        private const uint DESKTOP_APP_BREAKAWAY_FLAGS = 0x01 | 0x04; // ENABLE_PROCESS_TREE | OVERRIDE
+        private const uint STARTF_USESHOWWINDOW = 0x00000001;
+        private const short SW_HIDE = 0;
+        private const short SW_SHOWNORMAL = 1;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute;
+            public uint dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFOEX
+        {
+            public STARTUPINFO StartupInfo;
+            public IntPtr lpAttributeList;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess, hThread;
+            public int dwProcessId, dwThreadId;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool InitializeProcThreadAttributeList(IntPtr lpAttributeList, int dwAttributeCount, int dwFlags, ref IntPtr lpSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool UpdateProcThreadAttribute(IntPtr lpAttributeList, uint dwFlags, IntPtr Attribute, IntPtr lpValue, IntPtr cbSize, IntPtr lpPreviousValue, IntPtr lpReturnSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateProcessW(
+            string lpApplicationName,
+            StringBuilder lpCommandLine,
+            IntPtr lpProcessAttributes,
+            IntPtr lpThreadAttributes,
+            bool bInheritHandles,
+            uint dwCreationFlags,
+            IntPtr lpEnvironment,
+            string lpCurrentDirectory,
+            ref STARTUPINFOEX lpStartupInfo,
+            out PROCESS_INFORMATION lpProcessInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        public static string Quote(string s)
+        {
+            if (s == null) return "\"\"";
+            var sb = new StringBuilder();
+            sb.Append('"');
+            int bs = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch == '\\') bs++;
+                else if (ch == '"') { sb.Append('\\', bs * 2 + 1); sb.Append('"'); bs = 0; }
+                else { sb.Append('\\', bs); sb.Append(ch); bs = 0; }
+            }
+            sb.Append('\\', bs * 2);
+            sb.Append('"');
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Launch an executable outside the MSIX AppX container (Desktop App Breakaway) so
+        /// HKCU registry writes (Classic menu / Startup) go to the REAL Windows registry and
+        /// child python processes never hit 0xc0000022.
+        /// </summary>
+        public static int Run(string exePath, string args, string workDir, bool hidden, bool wait, int timeoutMs)
+        {
+            string cmdStr = Quote(exePath) + (string.IsNullOrEmpty(args) ? "" : (" " + args));
+            IntPtr attrList = IntPtr.Zero;
+            IntPtr policyPtr = IntPtr.Zero;
+            bool attrInited = false;
+            try
+            {
+                IntPtr size = IntPtr.Zero;
+                InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+                if (size != IntPtr.Zero)
+                {
+                    attrList = Marshal.AllocHGlobal(size);
+                    if (InitializeProcThreadAttributeList(attrList, 1, 0, ref size))
+                    {
+                        attrInited = true;
+                        policyPtr = Marshal.AllocHGlobal(sizeof(uint));
+                        Marshal.WriteInt32(policyPtr, unchecked((int)DESKTOP_APP_BREAKAWAY_FLAGS));
+                        UpdateProcThreadAttribute(
+                            attrList, 0, (IntPtr)PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY,
+                            policyPtr, (IntPtr)sizeof(uint), IntPtr.Zero, IntPtr.Zero);
+                    }
+                }
+
+                var siEx = new STARTUPINFOEX();
+                siEx.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+                siEx.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
+                siEx.StartupInfo.wShowWindow = hidden ? SW_HIDE : SW_SHOWNORMAL;
+                siEx.lpAttributeList = attrInited ? attrList : IntPtr.Zero;
+
+                uint flags = (attrInited ? EXTENDED_STARTUPINFO_PRESENT : 0u) | (hidden ? CREATE_NO_WINDOW : 0u);
+                PROCESS_INFORMATION pi;
+                var cmdBuf = new StringBuilder(cmdStr);
+                if (CreateProcessW(null, cmdBuf, IntPtr.Zero, IntPtr.Zero, false, flags, IntPtr.Zero, workDir, ref siEx, out pi))
+                {
+                    try
+                    {
+                        if (wait)
+                        {
+                            WaitForSingleObject(pi.hProcess, (uint)Math.Max(1000, timeoutMs));
+                            uint code = 0;
+                            GetExitCodeProcess(pi.hProcess, out code);
+                            return unchecked((int)code);
+                        }
+                        return 0;
+                    }
+                    finally
+                    {
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (attrInited && attrList != IntPtr.Zero) DeleteProcThreadAttributeList(attrList);
+                if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
+                if (policyPtr != IntPtr.Zero) Marshal.FreeHGlobal(policyPtr);
+            }
+
+            // Fallback: standard Process.Start
+            try
+            {
+                var psi = new ProcessStartInfo(exePath, args)
+                {
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = hidden
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (wait && p != null)
+                    {
+                        p.WaitForExit(timeoutMs);
+                        return p.HasExited ? p.ExitCode : -1;
+                    }
+                    return 0;
+                }
+            }
+            catch { return -1; }
+        }
+    }
+
+    public class ControlCenterWindow : Window
+    {
+        private readonly string _pkgRoot;
+        private readonly string _dataDir;
+        private readonly bool _isStore;
+        private readonly bool _dark;
+
+        private readonly SolidColorBrush _bgTint;
+        private readonly SolidColorBrush _cardBg;
+        private readonly SolidColorBrush _borderBrush;
+        private readonly SolidColorBrush _textPrimary;
+        private readonly SolidColorBrush _textSecondary;
+        private readonly SolidColorBrush _accentBrush;
+
+        private CheckBox _cbClassic;
+        private CheckBox _cbStartup;
+        private TextBlock _modernBadge;
+        private TextBlock _watcherStatusLbl;
+        private Button _watcherToggleBtn;
+        private Button _restartExpBtn;
+        private Button _colorFolderBtn;
+        private Button _refreshAllBtn;
+        private Button _resetAllBtn;
+        private Button _applyBtn;
+        private ProgressBar _stageBar;
+        private TextBlock _statusText;
+        private bool _ready = false;
+        private bool _busy = false;
+
+        public ControlCenterWindow()
+        {
+            _pkgRoot = StoreRuntimeStager.FindPackageRoot();
+            _isStore = StoreRuntimeStager.IsWindowsAppsPath(_pkgRoot);
+            _dataDir = StoreRuntimeStager.GetDataDir(_pkgRoot);
+            _dark = NativeWin11.IsWindowsDarkMode();
+
+            _bgTint = new SolidColorBrush(_dark ? Color.FromArgb(0xC2, 0x18, 0x18, 0x1A) : Color.FromArgb(0xD8, 0xF5, 0xF5, 0xF8));
+            _cardBg = new SolidColorBrush(_dark ? Color.FromArgb(0x7C, 0x2A, 0x2A, 0x2E) : Color.FromArgb(0xE2, 0xFF, 0xFF, 0xFF));
+            _borderBrush = new SolidColorBrush(_dark ? Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x22, 0x00, 0x00, 0x00));
+            _textPrimary = new SolidColorBrush(_dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x18, 0x18, 0x1B));
+            _textSecondary = new SolidColorBrush(_dark ? Color.FromRgb(0xB0, 0xB0, 0xB8) : Color.FromRgb(0x55, 0x55, 0x62));
+            _accentBrush = new SolidColorBrush(Color.FromRgb(0xA5, 0x69, 0xD7));
+
+            Title = "Folder Color";
+            Width = 510;
+            SizeToContent = SizeToContent.Height;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStyle = WindowStyle.SingleBorderWindow;
+            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            ShowInTaskbar = true;
+            Background = Brushes.Transparent;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+            UseLayoutRounding = true;
+            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
+
+            WindowChrome.SetWindowChrome(this, new WindowChrome
+            {
+                CaptionHeight = 0,
+                GlassFrameThickness = new Thickness(-1),
+                CornerRadius = new CornerRadius(10),
+                ResizeBorderThickness = new Thickness(0),
+                UseAeroCaptionButtons = false
+            });
+
+            BuildUi();
+            SourceInitialized += (s, e) => NativeWin11.ApplyWin11FlyoutAcrylic(this, _dark);
+            Loaded += (s, e) => BeginBootstrap();
+        }
+
+        private string ExecRoot { get { return _isStore ? _dataDir : _pkgRoot; } }
+        private string PythonExe { get { return System.IO.Path.Combine(ExecRoot, "runtime", "python.exe"); } }
+        private string PythonwExe { get { return System.IO.Path.Combine(ExecRoot, "runtime", "pythonw.exe"); } }
+        private string ContextPy { get { return System.IO.Path.Combine(ExecRoot, "engine", "context_menu.py"); } }
+        private string CliPy { get { return System.IO.Path.Combine(ExecRoot, "engine", "cli.py"); } }
+        private string WatcherPy { get { return System.IO.Path.Combine(ExecRoot, "engine", "watcher.py"); } }
+        private string StagedFlyoutExe { get { return System.IO.Path.Combine(ExecRoot, "shell_ext", "FluentColorFlyout.exe"); } }
+
+        private static bool IsClassicMenuInstalled()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Classes\Directory\shell\FluentFolderColor"))
+                    return k != null;
+            }
+            catch { return false; }
+        }
+
+        private static bool IsStartupEnabled()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                    return k != null && k.GetValue("FluentFolderIconsWatcher") != null;
+            }
+            catch { return false; }
+        }
+
+        private static bool IsWatcherRunning()
+        {
+            try
+            {
+                Mutex m;
+                if (Mutex.TryOpenExisting(@"Local\FluentFolderIconsWatcher_v1", out m))
+                {
+                    m.Dispose();
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private Canvas BuildFluentFolderBadge()
+        {
+            var c = new Canvas { Width = 42, Height = 34 };
+            double sx = 42.0 / 100.0, sy = 34.0 / 79.0;
+            c.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 6,0 L 34,0 C 39,0 41,10 47,10 L 94,10 C 97.5,10 100,12.5 100,16 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,6 C 0,2.5 2.5,0 6,0 Z"),
+                Fill = new SolidColorBrush(Color.FromRgb(0x86, 0x58, 0xC4)),
+                RenderTransform = new ScaleTransform(sx, sy)
+            });
+            c.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 6,18 L 36,18 C 41,18 43,12 48,12 L 94,12 C 97.5,12 100,14.5 100,18 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,24 C 0,20.5 2.5,18 6,18 Z"),
+                Fill = new LinearGradientBrush(Color.FromRgb(0xBD, 0x7A, 0xE4), Color.FromRgb(0x8C, 0x54, 0xCC), 90),
+                RenderTransform = new ScaleTransform(sx, sy)
+            });
+            return c;
+        }
+
+        private Border MakeCard()
+        {
+            return new Border
+            {
+                Background = _cardBg,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 11, 14, 11),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+        }
+
+        private Button MakeBtn(string text, bool primary, Action onClick)
+        {
+            var btn = new Button
+            {
+                Content = text,
+                Background = primary ? _accentBrush : _cardBg,
+                Foreground = primary ? Brushes.White : _textPrimary,
+                BorderBrush = _borderBrush,
+                BorderThickness = new Thickness(primary ? 0 : 1),
+                FontSize = 12.2,
+                FontWeight = FontWeights.SemiBold,
+                Cursor = Cursors.Hand,
+                Padding = new Thickness(12, 0, 12, 0),
+                Height = 32
+            };
+            var tpl = new ControlTemplate(typeof(Button));
+            var b = new FrameworkElementFactory(typeof(Border));
+            b.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+            b.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            b.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            b.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            b.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+            var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+            cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
+            b.AppendChild(cp);
+            tpl.VisualTree = b;
+            btn.Template = tpl;
+            btn.Click += (s, e) => onClick();
+            return btn;
+        }
+
+        private void BuildUi()
+        {
+            var root = new Border { Background = _bgTint, Padding = new Thickness(22, 18, 22, 18) };
+            var stack = new StackPanel();
+
+            // Header (draggable)
+            var hdr = new DockPanel { Margin = new Thickness(0, 0, 0, 14), Background = Brushes.Transparent };
+            hdr.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
+
+            var xBtn = MakeBtn("\u2715", false, () => Close());
+            xBtn.Width = 28; xBtn.Height = 28; xBtn.Padding = new Thickness(0); xBtn.FontSize = 11;
+            DockPanel.SetDock(xBtn, Dock.Right);
+            hdr.Children.Add(xBtn);
+
+            var badge = BuildFluentFolderBadge();
+            badge.Margin = new Thickness(0, 0, 12, 0);
+            DockPanel.SetDock(badge, Dock.Left);
+            hdr.Children.Add(badge);
+
+            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = "Folder Color",
+                Foreground = _textPrimary,
+                FontSize = 18,
+                FontWeight = FontWeights.SemiBold
+            });
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = _isStore
+                    ? "Version 1.0.6  \u2022  Microsoft Store Edition"
+                    : "Version 1.0.6  \u2022  Settings & Quick Actions",
+                Foreground = _textSecondary,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            hdr.Children.Add(titleStack);
+            stack.Children.Add(hdr);
+
+            // Card 1: Right-Click Menus & Background Integration
+            var menuCard = MakeCard();
+            var menuStack = new StackPanel();
+            menuStack.Children.Add(new TextBlock
+            {
+                Text = "Right-Click Menus & Integration",
+                Foreground = _textPrimary,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+
+            // Modern Win11 Menu Row
+            var modRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            _restartExpBtn = MakeBtn("Restart Explorer", false, RestartExplorer);
+            _restartExpBtn.Height = 28;
+            _restartExpBtn.FontSize = 11.4;
+            DockPanel.SetDock(_restartExpBtn, Dock.Right);
+            modRow.Children.Add(_restartExpBtn);
+
+            var modText = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            modText.Children.Add(new TextBlock
+            {
+                Text = "Windows 11 Modern Right-Click Menu",
+                Foreground = _textPrimary,
+                FontSize = 12
+            });
+            _modernBadge = new TextBlock
+            {
+                Text = _isStore
+                    ? "\u2713 Registered automatically by Microsoft Store (click Restart Explorer if not visible yet)"
+                    : "\u2713 Installed (appears directly on right-click in Windows 11)",
+                Foreground = new SolidColorBrush(Color.FromRgb(0x4C, 0xB8, 0x6A)),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            modText.Children.Add(_modernBadge);
+            modRow.Children.Add(modText);
+            menuStack.Children.Add(modRow);
+
+            // Classic Menu Checkbox
+            _cbClassic = new CheckBox
+            {
+                Content = new TextBlock
+                {
+                    Text = "Classic Right-Click Menu (Windows 10 & Shift + Right-Click)",
+                    Foreground = _textPrimary,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap
+                },
+                IsChecked = IsClassicMenuInstalled(),
+                Margin = new Thickness(0, 0, 0, 8),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            menuStack.Children.Add(_cbClassic);
+
+            // Auto-start Checkbox
+            _cbStartup = new CheckBox
+            {
+                Content = new TextBlock
+                {
+                    Text = "Start Dynamic Thumbnail Watcher at Windows login (optional \u2014 auto-starts on demand)",
+                    Foreground = _textPrimary,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap
+                },
+                IsChecked = IsStartupEnabled(),
+                Margin = new Thickness(0, 0, 0, 10),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            menuStack.Children.Add(_cbStartup);
+
+            // Dynamic Watcher Row
+            var watchRow = new DockPanel();
+            _watcherToggleBtn = MakeBtn("Start Watcher", false, ToggleWatcher);
+            _watcherToggleBtn.Height = 28;
+            _watcherToggleBtn.MinWidth = 104;
+            _watcherToggleBtn.FontSize = 11.4;
+            DockPanel.SetDock(_watcherToggleBtn, Dock.Right);
+            watchRow.Children.Add(_watcherToggleBtn);
+
+            _watcherStatusLbl = new TextBlock
+            {
+                Foreground = _textSecondary,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.Wrap
+            };
+            watchRow.Children.Add(_watcherStatusLbl);
+            menuStack.Children.Add(watchRow);
+
+            menuCard.Child = menuStack;
+            stack.Children.Add(menuCard);
+
+            // Card 2: Quick Folder Actions
+            var actCard = MakeCard();
+            var actStack = new StackPanel();
+            actStack.Children.Add(new TextBlock
+            {
+                Text = "Quick Folder Actions",
+                Foreground = _textPrimary,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 10)
+            });
+
+            var actGrid = new Grid();
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
+            actGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            _colorFolderBtn = MakeBtn("Color a Folder...", true, PickAndColorFolder);
+            _colorFolderBtn.Height = 34;
+            Grid.SetColumn(_colorFolderBtn, 0);
+            actGrid.Children.Add(_colorFolderBtn);
+
+            _refreshAllBtn = MakeBtn("Refresh All Thumbnails", false, RefreshAllThumbnails);
+            _refreshAllBtn.Height = 34;
+            Grid.SetColumn(_refreshAllBtn, 2);
+            actGrid.Children.Add(_refreshAllBtn);
+            actStack.Children.Add(actGrid);
+
+            _resetAllBtn = MakeBtn("Reset All Colored Folders to Default", false, ResetAllFolders);
+            _resetAllBtn.Height = 32;
+            _resetAllBtn.Margin = new Thickness(0, 8, 0, 0);
+            actStack.Children.Add(_resetAllBtn);
+
+            actCard.Child = actStack;
+            stack.Children.Add(actCard);
+
+            // Progress & Status
+            _statusText = new TextBlock
+            {
+                Text = _isStore ? "Preparing local Folder Color runtime..." : "Ready.",
+                Foreground = _textSecondary,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 2, 2, 6)
+            };
+            stack.Children.Add(_statusText);
+
+            _stageBar = new ProgressBar
+            {
+                Height = 5,
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Foreground = _accentBrush,
+                Background = _borderBrush,
+                BorderThickness = new Thickness(0),
+                Margin = new Thickness(0, 0, 0, 12),
+                Visibility = Visibility.Collapsed
+            };
+            stack.Children.Add(_stageBar);
+
+            // Bottom Action Bar
+            var footer = new DockPanel();
+            _applyBtn = MakeBtn("Save & Apply", true, SaveSettings);
+            _applyBtn.Height = 34;
+            _applyBtn.MinWidth = 124;
+            DockPanel.SetDock(_applyBtn, Dock.Right);
+            footer.Children.Add(_applyBtn);
+
+            var closeBtn = MakeBtn("Close", false, () => Close());
+            closeBtn.Height = 34;
+            closeBtn.MinWidth = 82;
+            closeBtn.Margin = new Thickness(0, 0, 8, 0);
+            DockPanel.SetDock(closeBtn, Dock.Right);
+            footer.Children.Add(closeBtn);
+
+            stack.Children.Add(footer);
+            root.Child = stack;
+            Content = root;
+
+            RefreshWatcherUi();
+            SetControlsEnabled(false);
+        }
+
+        private void SetControlsEnabled(bool enabled)
+        {
+            _cbClassic.IsEnabled = enabled;
+            _cbStartup.IsEnabled = enabled;
+            _watcherToggleBtn.IsEnabled = enabled;
+            _colorFolderBtn.IsEnabled = enabled;
+            _refreshAllBtn.IsEnabled = enabled;
+            _resetAllBtn.IsEnabled = enabled;
+            _applyBtn.IsEnabled = enabled;
+        }
+
+        private void RefreshWatcherUi()
+        {
+            bool running = IsWatcherRunning();
+            _watcherStatusLbl.Text = running
+                ? "Dynamic Thumbnail Watcher: Running (auto-stops after 15m idle)"
+                : "Dynamic Thumbnail Watcher: Stopped (auto-starts when folders are colored)";
+            _watcherToggleBtn.Content = running ? "Stop Watcher" : "Start Watcher";
+        }
+
+        private void SetStatus(string msg, bool isOk)
+        {
+            _statusText.Foreground = isOk
+                ? new SolidColorBrush(Color.FromRgb(0x4C, 0xB8, 0x6A))
+                : _textSecondary;
+            _statusText.Text = msg;
+        }
+
+        private void BeginBootstrap()
+        {
+            bool needsStage = !StoreRuntimeStager.IsAlreadyStaged(_pkgRoot, _dataDir);
+            if (needsStage)
+            {
+                _stageBar.Visibility = Visibility.Visible;
+                _stageBar.Value = 5;
+            }
+            Task.Run(() =>
+            {
+                StoreRuntimeStager.EnsureStaged(_pkgRoot, _dataDir, (pct, msg) =>
+                {
+                    Dispatcher.BeginInvoke((Action)(() =>
+                    {
+                        _stageBar.Value = pct;
+                        _statusText.Text = msg;
+                    }));
+                });
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    _ready = true;
+                    _stageBar.Visibility = Visibility.Collapsed;
+                    SetControlsEnabled(true);
+                    RefreshWatcherUi();
+                    SetStatus("\u2713 Ready! Right-click any folder in File Explorer to use Folder Color.", true);
+                }));
+            });
+        }
+
+        private void SaveSettings()
+        {
+            if (!_ready || _busy) return;
+            _busy = true;
+            SetControlsEnabled(false);
+            bool wantClassic = (_cbClassic.IsChecked == true);
+            bool wantStartup = (_cbStartup.IsChecked == true);
+            SetStatus("Applying settings...", false);
+
+            Task.Run(() =>
+            {
+                string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
+                UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + (wantClassic ? " install" : " uninstall"), ExecRoot, true, true, 20000);
+                UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + (wantStartup ? " startup-on" : " startup-off"), ExecRoot, true, true, 15000);
+
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    _busy = false;
+                    SetControlsEnabled(true);
+                    _cbClassic.IsChecked = IsClassicMenuInstalled();
+                    _cbStartup.IsChecked = IsStartupEnabled();
+                    RefreshWatcherUi();
+                    SetStatus("\u2713 Settings saved! Right-click any folder to use Folder Color.", true);
+                }));
+            });
+        }
+
+        private void ToggleWatcher()
+        {
+            if (!_ready || _busy) return;
+            _busy = true;
+            SetControlsEnabled(false);
+            bool wasRunning = IsWatcherRunning();
+            SetStatus(wasRunning ? "Stopping watcher..." : "Starting watcher...", false);
+
+            Task.Run(() =>
+            {
+                if (wasRunning)
+                {
+                    string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
+                    UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(WatcherPy) + " --stop", ExecRoot, true, true, 10000);
+                }
+                else
+                {
+                    string pyw = File.Exists(PythonwExe) ? PythonwExe : "pythonw.exe";
+                    UnpackagedLauncher.Run(pyw, UnpackagedLauncher.Quote(WatcherPy), ExecRoot, true, false, 5000);
+                    Thread.Sleep(700);
+                }
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    _busy = false;
+                    SetControlsEnabled(true);
+                    RefreshWatcherUi();
+                    SetStatus(IsWatcherRunning() ? "\u2713 Dynamic Thumbnail Watcher is running." : "\u2713 Dynamic Thumbnail Watcher stopped.", true);
+                }));
+            });
+        }
+
+        private void RestartExplorer()
+        {
+            if (_busy) return;
+            _busy = true;
+            _restartExpBtn.IsEnabled = false;
+            SetStatus("Restarting File Explorer to refresh right-click menu...", false);
+            Task.Run(() =>
+            {
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName("explorer"))
+                    {
+                        try { p.Kill(); p.WaitForExit(3000); } catch { }
+                    }
+                    Thread.Sleep(500);
+                    if (Process.GetProcessesByName("explorer").Length == 0)
+                        Process.Start("explorer.exe");
+                }
+                catch { }
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    _busy = false;
+                    _restartExpBtn.IsEnabled = true;
+                    SetStatus("\u2713 File Explorer restarted! Right-click any folder to see 'Folder Color'.", true);
+                }));
+            });
+        }
+
+        private void PickAndColorFolder()
+        {
+            if (!_ready || _busy) return;
+            using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
+            {
+                dlg.Description = "Choose a folder to customize with Folder Color";
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && Directory.Exists(dlg.SelectedPath))
+                {
+                    string flyout = File.Exists(StagedFlyoutExe)
+                        ? StagedFlyoutExe
+                        : System.IO.Path.Combine(_pkgRoot, "shell_ext", "FluentColorFlyout.exe");
+                    UnpackagedLauncher.Run(flyout, UnpackagedLauncher.Quote(dlg.SelectedPath), ExecRoot, false, false, 5000);
+                }
+            }
+        }
+
+        private void RefreshAllThumbnails()
+        {
+            if (!_ready || _busy) return;
+            _busy = true;
+            SetControlsEnabled(false);
+            SetStatus("Refreshing all dynamic folder thumbnails...", false);
+            Task.Run(() =>
+            {
+                string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
+                UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(CliPy) + " refresh-all", ExecRoot, true, true, 30000);
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    _busy = false;
+                    SetControlsEnabled(true);
+                    SetStatus("\u2713 All tracked folder thumbnails refreshed.", true);
+                }));
+            });
+        }
+
+        private void ResetAllFolders()
+        {
+            if (!_ready || _busy) return;
+            var ans = MessageBox.Show(
+                "Reset every tracked colored folder back to the default Windows yellow icon?",
+                "Reset All Folder Colors",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (ans != MessageBoxResult.Yes) return;
+
+            _busy = true;
+            SetControlsEnabled(false);
+            SetStatus("Resetting all tracked folders to default...", false);
+            Task.Run(() =>
+            {
+                string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
+                string eng = System.IO.Path.Combine(ExecRoot, "engine").Replace("'", "\\'");
+                string code = "import sys; sys.path.insert(0, r'" + eng + "'); from state import list_folder_entries; from compositor import clear_folder_color; [clear_folder_color(e['path']) for e in list_folder_entries()]";
+                UnpackagedLauncher.Run(py, "-c " + UnpackagedLauncher.Quote(code), ExecRoot, true, true, 30000);
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    _busy = false;
+                    SetControlsEnabled(true);
+                    SetStatus("\u2713 All tracked folders restored to default Windows yellow icons.", true);
+                }));
+            });
         }
     }
 }
