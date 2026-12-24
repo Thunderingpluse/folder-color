@@ -12,8 +12,12 @@ High-resolution **Windows 11 Fluent colored folder icons** with **automatic live
   - 2D Saturation/Brightness + Rainbow Hue + Hex/RGB input + 4 Recent colors.
   - Toggle **Glass / Translucent** with a silky grain-free 9-level **Clear → Frosted** WinUI 3 slider.
   - Selecting any preset color cleanly switches back to Solid; Glass is accessed exclusively via **Custom Color...**.
-- **Native Windows 11 & Windows 10 Integration** — Appears directly on the first right-click in Windows 11 (`IExplorerCommand` + Sparse MSIX) and in the Classic menu on Windows 10/11. Hidden from the Start Menu (`AppListEntry="none"`).
-- **Safe & Lightweight** — Zero telemetry, 100% offline, safe `desktop.ini` reset (preserves Windows special-folder metadata like Desktop/Documents/Pictures), and a time-bounded zero-handle watcher (never locks folders during move/rename/delete, auto-stops after 15m idle / 30m max, capped 8 KB log).
+- **Native Windows 11 & Windows 10 Integration** — Appears directly on the first right-click in Windows 11 (`IExplorerCommand` + MSIX) and optionally in the Classic menu (`Shift + Right-Click`) on Windows 10/11.
+- **Native Acrylic Control Center** — Opening **Folder Color** from the Microsoft Store or Start Menu opens a translucent Windows 11 Control Center to toggle Classic Right-Click Menu & login auto-start, manage the dynamic thumbnail watcher, restart Explorer, or bulk-refresh/reset folders—with zero UAC prompts.
+- **Safe, Clean & Lightweight** — Zero telemetry, 100% offline:
+  - **No Delete Confirmation Popups** — Normal colored folders use `ConfirmFileOp=0` with Hidden-only `desktop.ini` (preserving `+H +S` and shell metadata on Windows special folders like Desktop/Documents/Pictures).
+  - **Zero-Handle Watcher & Persistent Cache** — Never locks folders during move/rename/delete, keeps dynamic thumbnails intact when folders are moved, auto-stops after 15m idle / 30m max, and caps `watcher.log` at 8 KB.
+  - **Retain or Reset on Uninstall** — Standalone uninstaller asks whether to keep your folder colors or cleanly reset all colored folders back to Windows defaults.
 
 ---
 
@@ -21,11 +25,13 @@ High-resolution **Windows 11 Fluent colored folder icons** with **automatic live
 
 ![Folder Color for Windows 11](store_assets/HeroBanner_1920x1080.png)
 
-![9-Level Grain-Free Liquid Glass](store_assets/Screenshot_3_Liquid_Glass_9Levels_1920x1080.png)
+![21 Colored & Liquid Glass Folders in File Explorer](store_assets/Screenshot_1_Explorer_ExtraLarge.png)
 
-![Native Right-Click Menu & Acrylic Color Picker](store_assets/Screenshot_4_RightClick_And_Flyout_1920x1080.png)
+![Native Windows 11 Right-Click Menu](store_assets/Screenshot_2_RightClick_Menu.png)
 
-![15 High-Resolution Fluent Colors](store_assets/Screenshot_1_Fluent_Palette_1920x1080.png)
+![Custom Color & 9-Level Liquid Glass Acrylic Flyout](store_assets/Screenshot_3_Glass_Color_Flyout.png)
+
+![Colored & Glass Folders on Windows 11 Desktop](store_assets/Screenshot_4_Desktop_Wallpaper.png)
 
 ---
 
