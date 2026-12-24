@@ -215,14 +215,15 @@ def upsert_folder_entry(
         return entry
 
 
-def remove_folder_entry(folder_path: str | Path) -> None:
+def remove_folder_entry(folder_path: str | Path, delete_cache: bool = False) -> None:
     key = normalize_folder_key(folder_path)
     with _config_lock():
         cfg = _load_config_unlocked()
         if key in cfg["folders"]:
             del cfg["folders"][key]
             _save_config_unlocked(cfg)
-    cleanup_folder_cache(folder_path)
+    if delete_cache:
+        cleanup_folder_cache(folder_path)
 
 
 def list_folder_entries() -> List[Dict]:
@@ -246,7 +247,7 @@ def cleanup_folder_cache(folder_path: str | Path, keep_filename: Optional[str] =
 
 
 def prune_missing_folders() -> int:
-    """Remove tracked folders that no longer exist on disk and clean their cache."""
+    """Remove tracked folders that no longer exist at their old path without deleting moved .ico caches."""
     removed_paths: List[str] = []
     with _config_lock():
         cfg = _load_config_unlocked()
@@ -258,8 +259,6 @@ def prune_missing_folders() -> int:
                 del folders[key]
         if removed_paths:
             _save_config_unlocked(cfg)
-    for p in removed_paths:
-        cleanup_folder_cache(p)
     return len(removed_paths)
 
 
