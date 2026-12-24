@@ -31,7 +31,7 @@ SDK_BIN = Path(r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64")
 MAKEAPPX = SDK_BIN / "makeappx.exe"
 MAKEPRI = SDK_BIN / "makepri.exe"
 
-VERSION = "1.0.4.0"
+VERSION = "1.0.6.0"
 OUT_MSIX = OUT_DIR / f"FolderColor_Store_{VERSION}_x64.msix"
 
 STORE_MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
