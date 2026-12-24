@@ -2,7 +2,12 @@
 config.json
 watcher.log
 cache/
+desktop.ini
 shell_ext/pythonw_path.txt
+
+# Local demo folders & screen recordings
+previews/*/
+*.mp4
 
 # Generated per-user custom/glass icons & assets
 icons/custom/
