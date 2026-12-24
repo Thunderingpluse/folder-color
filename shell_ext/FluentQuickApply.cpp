@@ -105,6 +105,52 @@ static void LaunchDetached(const std::wstring& exe, const std::wstring& args, co
     }
 }
 
+static bool HasNonIconIniKeys(const std::wstring& iniPath) {
+    if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    wchar_t secNames[4096] = {};
+    DWORD secLen = GetPrivateProfileSectionNamesW(secNames, _countof(secNames), iniPath.c_str());
+    if (secLen == 0) return false;
+
+    const wchar_t* sec = secNames;
+    while (*sec) {
+        bool isShellInfo = (_wcsicmp(sec, L".ShellClassInfo") == 0);
+        wchar_t kvBuf[4096] = {};
+        if (GetPrivateProfileSectionW(sec, kvBuf, _countof(kvBuf), iniPath.c_str()) > 0) {
+            const wchar_t* entry = kvBuf;
+            while (*entry) {
+                if (!isShellInfo) return true;
+                const wchar_t* eq = wcschr(entry, L'=');
+                std::wstring key = eq ? std::wstring(entry, eq - entry) : std::wstring(entry);
+                if (_wcsicmp(key.c_str(), L"IconResource") != 0 &&
+                    _wcsicmp(key.c_str(), L"IconFile") != 0 &&
+                    _wcsicmp(key.c_str(), L"IconIndex") != 0 &&
+                    _wcsicmp(key.c_str(), L"ConfirmFileOp") != 0) {
+                    return true;
+                }
+                entry += wcslen(entry) + 1;
+            }
+        }
+        sec += wcslen(sec) + 1;
+    }
+    return false;
+}
+
+static void FinalizeDesktopIni(const std::wstring& iniPath, bool isSpecialFolder) {
+    if (GetFileAttributesW(iniPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        return;
+    }
+    if (isSpecialFolder) {
+        SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        return;
+    }
+    SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_NORMAL);
+    WritePrivateProfileStringW(L".ShellClassInfo", L"ConfirmFileOp", L"0", iniPath.c_str());
+    WritePrivateProfileStringW(nullptr, nullptr, nullptr, iniPath.c_str());
+    SetFileAttributesW(iniPath.c_str(), FILE_ATTRIBUTE_HIDDEN);
+}
+
 static void ResetFolderIconSafe(const std::wstring& folderPath) {
     std::wstring iniPath = folderPath;
     if (!iniPath.empty() && iniPath.back() != L'\\' && iniPath.back() != L'/') {
@@ -118,6 +164,7 @@ static void ResetFolderIconSafe(const std::wstring& folderPath) {
         WritePrivateProfileStringW(L".ShellClassInfo", L"IconResource", nullptr, iniPath.c_str());
         WritePrivateProfileStringW(L".ShellClassInfo", L"IconFile", nullptr, iniPath.c_str());
         WritePrivateProfileStringW(L".ShellClassInfo", L"IconIndex", nullptr, iniPath.c_str());
+        WritePrivateProfileStringW(L".ShellClassInfo", L"ConfirmFileOp", nullptr, iniPath.c_str());
         WritePrivateProfileStringW(nullptr, nullptr, nullptr, iniPath.c_str());
 
         bool hasOtherKeys = false;
@@ -173,12 +220,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         std::wstring slug = argv[4];
 
         if (GetFileAttributesW(icoPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::wstring iniPath = folder;
+            if (!iniPath.empty() && iniPath.back() != L'\\' && iniPath.back() != L'/') {
+                iniPath += L"\\";
+            }
+            iniPath += L"desktop.ini";
+            bool isSpecialFolder = HasNonIconIniKeys(iniPath);
+
             SHFOLDERCUSTOMSETTINGS fcs = {};
             fcs.dwSize = sizeof(fcs);
             fcs.dwMask = FCSM_ICONFILE;
             fcs.pszIconFile = const_cast<LPWSTR>(icoPath.c_str());
             fcs.iIconIndex = 0;
             SHGetSetFolderCustomSettings(&fcs, folder.c_str(), FCS_FORCEWRITE);
+            FinalizeDesktopIni(iniPath, isSpecialFolder);
             SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, folder.c_str(), nullptr);
             SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, folder.c_str(), nullptr);
         }
