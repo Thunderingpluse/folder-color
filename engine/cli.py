@@ -78,14 +78,14 @@ def main() -> int:
     if args.cmd == "reset" and args.already_reset:
         # Fast path: zero PIL / NumPy imports!
         from state import remove_folder_entry
-        remove_folder_entry(args.folder)
+        remove_folder_entry(args.folder, delete_cache=True)
         print(f"Cleaned tracking state for {args.folder}.")
         return 0
 
     if args.cmd == "reset-batch" and args.already_reset:
         from state import remove_folder_entry
         for f in args.folders:
-            remove_folder_entry(f)
+            remove_folder_entry(f, delete_cache=True)
             print(f"Cleaned tracking state for {f}.")
         return 0
 
