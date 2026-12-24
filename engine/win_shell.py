@@ -336,6 +336,70 @@ def notify_explorer(folder_path: str | Path) -> None:
         shell32.SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, parent, None)
 
 
+def _has_non_icon_ini_settings(ini_path: Path) -> bool:
+    """Return True if desktop.ini contains non-icon metadata (e.g. Windows special folders)."""
+    if not ini_path.is_file():
+        return False
+    icon_keys = {"iconresource", "iconfile", "iconindex", "confirmfileop"}
+    try:
+        text, _ = _read_desktop_ini(ini_path)
+    except OSError:
+        return False
+    in_shell_info = False
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith((";", "#")):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            in_shell_info = s.lower() == "[.shellclassinfo]"
+            continue
+        if in_shell_info and "=" in s:
+            if s.split("=", 1)[0].strip().lower() in icon_keys:
+                continue
+        return True
+    return False
+
+
+def _finalize_desktop_ini(abs_folder: str, is_special_folder: bool) -> None:
+    """
+    For normal user folders, add ConfirmFileOp=0 and use FILE_ATTRIBUTE_HIDDEN only
+    (without FILE_ATTRIBUTE_SYSTEM) so Windows renders the exact custom icon while
+    NEVER popping up 'desktop.ini is a system file, are you sure you want to delete it?'.
+    Windows special folders (Desktop/Documents/Pictures) keep their original +H +S flags.
+    """
+    ini_path = Path(abs_folder) / "desktop.ini"
+    if not ini_path.is_file():
+        return
+    if is_special_folder:
+        kernel32.SetFileAttributesW(str(ini_path), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
+        return
+
+    try:
+        kernel32.SetFileAttributesW(str(ini_path), FILE_ATTRIBUTE_NORMAL)
+        text, enc = _read_desktop_ini(ini_path)
+        lines = text.splitlines()
+        has_confirm = any(
+            ln.strip().lower().startswith("confirmfileop=") for ln in lines
+        )
+        if not has_confirm:
+            out_lines: list[str] = []
+            inserted = False
+            for ln in lines:
+                out_lines.append(ln)
+                if not inserted and ln.strip().lower() == "[.shellclassinfo]":
+                    out_lines.append("ConfirmFileOp=0")
+                    inserted = True
+            if not inserted:
+                out_lines.append("[.ShellClassInfo]")
+                out_lines.append("ConfirmFileOp=0")
+            ini_path.write_bytes(("\r\n".join(out_lines) + "\r\n").encode(enc))
+    except OSError:
+        pass
+    finally:
+        # Hidden only (no SYSTEM bit): stays invisible by default, zero delete warning!
+        kernel32.SetFileAttributesW(str(ini_path), FILE_ATTRIBUTE_HIDDEN)
+
+
 def apply_folder_icon(folder_path: str | Path, ico_path: str | Path, icon_index: int = 0) -> None:
     """
     Assign a custom .ico to a Windows folder using SHGetSetFolderCustomSettings
@@ -345,6 +409,9 @@ def apply_folder_icon(folder_path: str | Path, ico_path: str | Path, icon_index:
     abs_ico = os.path.abspath(str(ico_path))
     if not os.path.isdir(abs_folder):
         raise FileNotFoundError(f"Folder not found: {abs_folder}")
+
+    ini_path = Path(abs_folder) / "desktop.ini"
+    is_special = _has_non_icon_ini_settings(ini_path)
 
     fcs = SHFOLDERCUSTOMSETTINGS()
     fcs.dwSize = ctypes.sizeof(SHFOLDERCUSTOMSETTINGS)
@@ -356,7 +423,6 @@ def apply_folder_icon(folder_path: str | Path, ico_path: str | Path, icon_index:
     hr = shell32.SHGetSetFolderCustomSettings(ctypes.byref(fcs), abs_folder, FCS_FORCEWRITE)
     if hr != 0:
         # Clean manual desktop.ini fallback that PRESERVES existing special-folder metadata
-        ini_path = Path(abs_folder) / "desktop.ini"
         enc = "utf-16"
         lines: list[str] = []
         if ini_path.exists():
@@ -396,9 +462,9 @@ def apply_folder_icon(folder_path: str | Path, ico_path: str | Path, icon_index:
             out_lines.append(icon_line)
 
         ini_path.write_bytes(("\r\n".join(out_lines) + "\r\n").encode(enc))
-        kernel32.SetFileAttributesW(str(ini_path), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)
         shlwapi.PathMakeSystemFolderW(abs_folder)
 
+    _finalize_desktop_ini(abs_folder, is_special)
     notify_explorer(abs_folder)
 
 
@@ -424,7 +490,7 @@ def reset_folder_icon(folder_path: str | Path) -> None:
     """
     abs_folder = os.path.abspath(str(folder_path))
     ini_path = Path(abs_folder) / "desktop.ini"
-    icon_keys = {"iconresource", "iconfile", "iconindex"}
+    icon_keys = {"iconresource", "iconfile", "iconindex", "confirmfileop"}
 
     if ini_path.exists():
         kernel32.SetFileAttributesW(str(ini_path), FILE_ATTRIBUTE_NORMAL)
