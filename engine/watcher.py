@@ -229,12 +229,11 @@ def run_watcher_service() -> None:
 
     _log(f"Watcher started (zero-handle mode; idle: {MAX_IDLE_SECONDS // 60}m, max: {MAX_SESSION_SECONDS // 60}m).")
 
-    # Tidy any deleted folders & orphan cache files cleanly on startup
+    # Tidy stale paths on startup without deleting cached .ico files that moved folders still reference
     try:
         pruned_f = prune_missing_folders()
-        pruned_c = prune_orphan_cache()
-        if pruned_f or pruned_c:
-            _log(f"Startup cleanup: pruned {pruned_f} deleted folder(s), {pruned_c} orphan cache file(s).")
+        if pruned_f:
+            _log(f"Startup cleanup: untracked {pruned_f} moved/deleted folder(s).")
     except Exception:
         pass
 
