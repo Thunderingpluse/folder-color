@@ -479,5 +479,5 @@ def clear_folder_color(folder_path: str | Path) -> str:
     """Reset folder back to default Windows yellow folder and stop tracking it."""
     abs_folder = os.path.abspath(str(folder_path))
     reset_folder_icon(abs_folder)
-    remove_folder_entry(abs_folder)
+    remove_folder_entry(abs_folder, delete_cache=True)
     return f"Restored default Windows folder icon for {abs_folder}."
