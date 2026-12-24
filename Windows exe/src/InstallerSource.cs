@@ -20,6 +20,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -35,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Standalone Installer for Folder Color")]
 [assembly: AssemblyProduct("Folder Color")]
 [assembly: AssemblyCompany("Folder Color")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyFileVersion("1.0.6.0")]
 
 namespace FluentFolderIconsSetup
 {
@@ -51,7 +52,7 @@ namespace FluentFolderIconsSetup
                 var engine = new SetupEngine();
                 if (opts.Uninstall)
                 {
-                    bool ok = engine.RunUninstall(opts.InstallDir, opts.RestartExplorer, null, null);
+                    bool ok = engine.RunUninstall(opts.InstallDir, opts.RestartExplorer, opts.KeepColors, null, null);
                     return ok ? 0 : 1;
                 }
                 else
@@ -81,6 +82,7 @@ namespace FluentFolderIconsSetup
         public bool RestartExplorer = true;
         public bool Silent = false;
         public bool Uninstall = false;
+        public bool KeepColors = true;
 
         public static bool IsWindows11()
         {
@@ -151,6 +153,10 @@ namespace FluentFolderIconsSetup
                     o.RestartExplorer = false;
                 else if (string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase))
                     o.EnableStartup = true;
+                else if (string.Equals(a, "--reset-colors", StringComparison.OrdinalIgnoreCase))
+                    o.KeepColors = false;
+                else if (string.Equals(a, "--keep-colors", StringComparison.OrdinalIgnoreCase))
+                    o.KeepColors = true;
                 else if (string.Equals(a, "--dir", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
                     o.InstallDir = args[++i].Trim().Trim('"');
             }
@@ -270,7 +276,7 @@ namespace FluentFolderIconsSetup
 
     public class SetupEngine
     {
-        public const string AppVersion = "1.0.4";
+        public const string AppVersion = "1.0.6";
         private const string PayloadResourceName = "FluentSetup.payload.zip";
 
         private static bool IsWatcherRunning()
@@ -595,7 +601,165 @@ namespace FluentFolderIconsSetup
             catch { }
         }
 
-        public bool RunUninstall(string installDir, bool restartExplorer, Action<int> onProgress, Action<string> onStatus)
+        private const uint FILE_ATTRIBUTE_HIDDEN = 0x02;
+        private const uint FILE_ATTRIBUTE_SYSTEM = 0x04;
+        private const uint FILE_ATTRIBUTE_NORMAL = 0x80;
+        private const int SHCNE_ATTRIBUTES = 0x00000800;
+        private const int SHCNE_UPDATEITEM = 0x00002000;
+        private const uint SHCNF_PATHW = 0x0005;
+        private const uint SHCNF_FLUSH = 0x1000;
+        private const uint SHCNF_FLUSHNOWAIT = 0x2000;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool SetFileAttributesW(string lpFileName, uint dwFileAttributes);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool WritePrivateProfileStringW(string lpAppName, string lpKeyName, string lpString, string lpFileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint GetPrivateProfileSectionNamesW(char[] lpszReturnBuffer, uint nSize, string lpFileName);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint GetPrivateProfileSectionW(string lpAppName, char[] lpReturnedString, uint nSize, string lpFileName);
+
+        [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+        private static extern bool PathUnmakeSystemFolderW(string pszPath);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, string dwItem1, string dwItem2);
+
+        private static string UnescapeJsonString(string s)
+        {
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\\' && i + 1 < s.Length)
+                {
+                    char next = s[++i];
+                    switch (next)
+                    {
+                        case '\\': sb.Append('\\'); break;
+                        case '"': sb.Append('"'); break;
+                        case '/': sb.Append('/'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (i + 4 < s.Length)
+                            {
+                                int code;
+                                if (int.TryParse(s.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber, null, out code))
+                                {
+                                    sb.Append((char)code);
+                                    i += 4;
+                                }
+                            }
+                            break;
+                        default: sb.Append(next); break;
+                    }
+                }
+                else
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
+        }
+
+        private static void ResetFolderIconSafe(string folderPath)
+        {
+            if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+                return;
+
+            string iniPath = System.IO.Path.Combine(folderPath, "desktop.ini");
+            if (File.Exists(iniPath))
+            {
+                SetFileAttributesW(iniPath, FILE_ATTRIBUTE_NORMAL);
+                WritePrivateProfileStringW(".ShellClassInfo", "IconResource", null, iniPath);
+                WritePrivateProfileStringW(".ShellClassInfo", "IconFile", null, iniPath);
+                WritePrivateProfileStringW(".ShellClassInfo", "IconIndex", null, iniPath);
+                WritePrivateProfileStringW(".ShellClassInfo", "ConfirmFileOp", null, iniPath);
+                WritePrivateProfileStringW(null, null, null, iniPath);
+
+                bool hasOtherKeys = false;
+                var secNames = new char[4096];
+                uint secLen = GetPrivateProfileSectionNamesW(secNames, (uint)secNames.Length, iniPath);
+                int idx = 0;
+                while (idx < (int)secLen && secNames[idx] != '\0')
+                {
+                    int end = Array.IndexOf(secNames, '\0', idx);
+                    if (end <= idx) break;
+                    string sec = new string(secNames, idx, end - idx);
+                    var kvBuf = new char[4096];
+                    if (GetPrivateProfileSectionW(sec, kvBuf, (uint)kvBuf.Length, iniPath) > 0 && kvBuf[0] != '\0')
+                    {
+                        hasOtherKeys = true;
+                        break;
+                    }
+                    idx = end + 1;
+                }
+
+                if (hasOtherKeys)
+                {
+                    SetFileAttributesW(iniPath, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+                }
+                else
+                {
+                    try { File.Delete(iniPath); } catch { }
+                    PathUnmakeSystemFolderW(folderPath);
+                }
+            }
+            else
+            {
+                PathUnmakeSystemFolderW(folderPath);
+            }
+
+            SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, folderPath, null);
+            SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, folderPath, null);
+        }
+
+        private static void ResetAllTrackedFolders(string installDir)
+        {
+            try
+            {
+                string cfgPath = System.IO.Path.Combine(installDir, "config.json");
+                if (!File.Exists(cfgPath)) return;
+                string json = File.ReadAllText(cfgPath, Encoding.UTF8);
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (Match m in Regex.Matches(json, "\"path\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\""))
+                {
+                    string folderPath = UnescapeJsonString(m.Groups[1].Value);
+                    if (!string.IsNullOrWhiteSpace(folderPath) && seen.Add(folderPath))
+                    {
+                        try { ResetFolderIconSafe(folderPath); } catch { }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void SafeDeleteDir(string path)
+        {
+            if (!Directory.Exists(path)) return;
+            try { Directory.Delete(path, true); }
+            catch
+            {
+                try
+                {
+                    foreach (string f in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
+                    {
+                        try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
+                    }
+                    Directory.Delete(path, true);
+                }
+                catch { }
+            }
+        }
+
+        public bool RunUninstall(string installDir, bool restartExplorer, bool keepColors, Action<int> onProgress, Action<string> onStatus)
         {
             Action<int, string> report = (pct, msg) =>
             {
@@ -605,10 +769,16 @@ namespace FluentFolderIconsSetup
 
             try
             {
-                report(15, "Stopping background watcher...");
+                report(12, "Stopping background watcher...");
                 StopRunningComponents();
 
-                report(35, "Removing startup and Classic right-click menu...");
+                if (!keepColors)
+                {
+                    report(25, "Resetting all colored folders back to default...");
+                    ResetAllTrackedFolders(installDir);
+                }
+
+                report(38, "Removing startup and Classic right-click menu...");
                 try
                 {
                     using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
@@ -638,24 +808,30 @@ namespace FluentFolderIconsSetup
                     catch { }
                 }
 
-                report(84, "Removing installed files...");
+                report(84, keepColors ? "Removing app files (retaining folder icons)..." : "Removing all installed files...");
                 try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\FluentDynamicFolderIcons", false); } catch { }
 
                 if (!string.IsNullOrEmpty(installDir) && Directory.Exists(installDir) &&
                     File.Exists(System.IO.Path.Combine(installDir, "engine", "compositor.py")) &&
                     File.Exists(System.IO.Path.Combine(installDir, "runtime", "pythonw.exe")))
                 {
-                    try { Directory.Delete(installDir, true); }
-                    catch
+                    if (keepColors)
                     {
-                        try
+                        // Keep ONLY icons\, cache\, and config.json so all custom folder colors stay intact
+                        SafeDeleteDir(System.IO.Path.Combine(installDir, "engine"));
+                        SafeDeleteDir(System.IO.Path.Combine(installDir, "runtime"));
+                        SafeDeleteDir(System.IO.Path.Combine(installDir, "assets"));
+                        SafeDeleteDir(System.IO.Path.Combine(installDir, "shell_ext"));
+                        SafeDeleteDir(System.IO.Path.Combine(installDir, "previews"));
+                        foreach (string fname in new[] { "README.md", "watcher.log", "Uninstall.exe" })
                         {
-                            foreach (string f in Directory.GetFiles(installDir, "*", SearchOption.AllDirectories))
-                            {
-                                try { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } catch { }
-                            }
+                            string fp = System.IO.Path.Combine(installDir, fname);
+                            try { if (File.Exists(fp)) { File.SetAttributes(fp, FileAttributes.Normal); File.Delete(fp); } } catch { }
                         }
-                        catch { }
+                    }
+                    else
+                    {
+                        SafeDeleteDir(installDir);
                     }
                 }
 
@@ -669,7 +845,7 @@ namespace FluentFolderIconsSetup
                     catch { }
                 }
 
-                report(100, "Uninstalled cleanly.");
+                report(100, keepColors ? "Uninstalled cleanly (folder colors retained)." : "Uninstalled cleanly (all folder colors reset).");
                 return true;
             }
             catch
@@ -1046,15 +1222,107 @@ namespace FluentFolderIconsSetup
             });
         }
 
+        private bool ShowUninstallChoiceDialog(out bool keepColors)
+        {
+            keepColors = true;
+            bool confirmed = false;
+            bool chosenKeep = true;
+
+            var dlg = new Window
+            {
+                Title = "Uninstall Folder Color",
+                Width = 468,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStyle = WindowStyle.SingleBorderWindow,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                Background = Brushes.Transparent,
+                FontFamily = FontFamily,
+                UseLayoutRounding = true
+            };
+            WindowChrome.SetWindowChrome(dlg, new WindowChrome
+            {
+                CaptionHeight = 0,
+                GlassFrameThickness = new Thickness(-1),
+                CornerRadius = new CornerRadius(10),
+                ResizeBorderThickness = new Thickness(0),
+                UseAeroCaptionButtons = false
+            });
+            dlg.SourceInitialized += (s, e) => Win11Theme.ApplyBackdrop(dlg, _dark);
+
+            var root = new Border { Background = _bgTint, Padding = new Thickness(20, 18, 20, 18) };
+            var stack = new StackPanel();
+
+            var hdr = new DockPanel { Margin = new Thickness(0, 0, 0, 14), Background = Brushes.Transparent };
+            hdr.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) dlg.DragMove(); };
+
+            var xBtn = MakeBtn("\u2715", false, () => { confirmed = false; dlg.Close(); });
+            xBtn.Width = 28; xBtn.Height = 28; xBtn.FontSize = 11;
+            DockPanel.SetDock(xBtn, Dock.Right);
+            hdr.Children.Add(xBtn);
+
+            var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            titleStack.Children.Add(new TextBlock { Text = "Uninstall Folder Color", Foreground = _textPrimary, FontSize = 16, FontWeight = FontWeights.SemiBold });
+            titleStack.Children.Add(new TextBlock { Text = "What would you like to do with your colored folders?", Foreground = _textSecondary, FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) });
+            hdr.Children.Add(titleStack);
+            stack.Children.Add(hdr);
+
+            var rbKeep = new RadioButton { GroupName = "SetupUninstallColors", IsChecked = true, VerticalContentAlignment = VerticalAlignment.Center };
+            var rbReset = new RadioButton { GroupName = "SetupUninstallColors", IsChecked = false, VerticalContentAlignment = VerticalAlignment.Center };
+
+            Border cardKeep = null, cardReset = null;
+            Action refreshBorders = () =>
+            {
+                bool k = (rbKeep.IsChecked == true);
+                chosenKeep = k;
+                if (cardKeep != null) { cardKeep.BorderBrush = k ? _accentBrush : _borderBrush; cardKeep.BorderThickness = new Thickness(k ? 1.5 : 1); }
+                if (cardReset != null) { cardReset.BorderBrush = !k ? _accentBrush : _borderBrush; cardReset.BorderThickness = new Thickness(!k ? 1.5 : 1); }
+            };
+
+            Func<RadioButton, string, string, Border> makeOptCard = (rb, title, desc) =>
+            {
+                var sp = new StackPanel();
+                rb.Content = new TextBlock { Text = title, Foreground = _textPrimary, FontSize = 12.6, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+                sp.Children.Add(rb);
+                sp.Children.Add(new TextBlock { Text = desc, Foreground = _textSecondary, FontSize = 11.3, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(22, 4, 4, 0) });
+                var bd = new Border { Background = _cardBg, BorderBrush = _borderBrush, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(0, 0, 0, 10), Cursor = Cursors.Hand, Child = sp };
+                bd.MouseLeftButtonUp += (s, e) => { rb.IsChecked = true; refreshBorders(); };
+                rb.Checked += (s, e) => refreshBorders();
+                return bd;
+            };
+
+            cardKeep = makeOptCard(rbKeep, "Retain all folder colors while uninstalling", "Keep all custom colors, thumbnails, and glass folder icons after Folder Color is removed. All app files and right-click menus are uninstalled.");
+            cardReset = makeOptCard(rbReset, "Don't retain folder colors (reset all folders to default)", "Restore every colored folder back to the original Windows yellow folder icon and completely remove all icon files and app data.");
+            stack.Children.Add(cardKeep);
+            stack.Children.Add(cardReset);
+            refreshBorders();
+
+            var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var goBtn = MakeBtn("Uninstall", true, () => { confirmed = true; chosenKeep = (rbKeep.IsChecked == true); dlg.Close(); });
+            goBtn.Height = 34; goBtn.MinWidth = 112; goBtn.Padding = new Thickness(16, 0, 16, 0);
+            DockPanel.SetDock(goBtn, Dock.Right);
+            row.Children.Add(goBtn);
+
+            var cBtn = MakeBtn("Cancel", false, () => { confirmed = false; dlg.Close(); });
+            cBtn.Height = 34; cBtn.MinWidth = 84; cBtn.Margin = new Thickness(0, 0, 8, 0);
+            DockPanel.SetDock(cBtn, Dock.Right);
+            row.Children.Add(cBtn);
+
+            stack.Children.Add(row);
+            root.Child = stack;
+            dlg.Content = root;
+            dlg.ShowDialog();
+
+            keepColors = chosenKeep;
+            return confirmed;
+        }
+
         private void StartUninstall()
         {
             if (_busy) return;
-            var ans = MessageBox.Show(
-                "Remove Folder Color and both right-click menus?",
-                "Confirm Uninstall",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
-            if (ans != MessageBoxResult.Yes) return;
+            bool keepColors;
+            if (!ShowUninstallChoiceDialog(out keepColors)) return;
 
             _busy = true;
             SetControlsEnabled(false);
@@ -1066,6 +1334,7 @@ namespace FluentFolderIconsSetup
                 bool ok = eng.RunUninstall(
                     dir,
                     _opts.RestartExplorer,
+                    keepColors,
                     pct => Dispatcher.BeginInvoke((Action)(() => _progress.Value = pct)),
                     msg => Dispatcher.BeginInvoke((Action)(() => _statusText.Text = msg)));
 
@@ -1077,7 +1346,9 @@ namespace FluentFolderIconsSetup
                         _finished = true;
                         _progress.Value = 100;
                         _statusText.Foreground = new SolidColorBrush(Color.FromRgb(0x6C, 0xD9, 0x84));
-                        _statusText.Text = "\u2713 Folder Color was uninstalled cleanly.";
+                        _statusText.Text = keepColors
+                            ? "\u2713 Folder Color uninstalled cleanly. Your folder colors have been retained."
+                            : "\u2713 Folder Color uninstalled cleanly and all folder colors were reset to default.";
                         _installBtn.Content = "Finish";
                         _installBtn.IsEnabled = true;
                         _closeBtn.Visibility = Visibility.Collapsed;
