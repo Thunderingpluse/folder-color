@@ -11,9 +11,11 @@ cl.exe /nologo /O2 /MT /EHsc /DUNICODE /D_UNICODE FluentQuickApply.cpp FluentFol
 if errorlevel 1 exit /b 1
 cl.exe /nologo /O2 /MT /EHsc /DUNICODE /D_UNICODE FolderColorWatcher.cpp FluentFolder.res /Fe:FolderColorWatcher.exe /link /SUBSYSTEM:WINDOWS shell32.lib
 if errorlevel 1 exit /b 1
-set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-set "WPF=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF"
-"%CSC%" /nologo /target:winexe /optimize+ /warn:4 /out:FluentColorFlyout.exe /win32icon:..\icons\Purple.ico /r:"%WPF%\PresentationFramework.dll" /r:"%WPF%\PresentationCore.dll" /r:"%WPF%\WindowsBase.dll" /r:System.Xaml.dll /r:System.Windows.Forms.dll FluentColorFlyout.cs
+set "NETFX=C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+set "CSC=%NETFX%\csc.exe"
+set "WPF=%NETFX%\WPF"
+set "WINMD=C:\Program Files (x86)\Windows Kits\10\UnionMetadata\10.0.26100.0\Windows.winmd"
+"%CSC%" /nologo /target:winexe /optimize+ /warn:4 /out:FluentColorFlyout.exe /win32icon:..\icons\Purple.ico /r:"%WPF%\PresentationFramework.dll" /r:"%WPF%\PresentationCore.dll" /r:"%WPF%\WindowsBase.dll" /r:System.Xaml.dll /r:System.Windows.Forms.dll /r:"%NETFX%\System.Runtime.dll" /r:"%NETFX%\System.Threading.Tasks.dll" /r:"%NETFX%\System.Runtime.WindowsRuntime.dll" /r:"%NETFX%\System.Runtime.InteropServices.WindowsRuntime.dll" /r:"%WINMD%" FluentColorFlyout.cs
 if errorlevel 1 exit /b 1
 del /q *.obj *.exp *.lib *.res 2>nul
 echo BUILD_SUCCESS
