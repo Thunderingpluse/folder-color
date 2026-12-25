@@ -25,9 +25,9 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Folder Color")]
 [assembly: AssemblyDescription("Folder Color Uninstaller")]
 [assembly: AssemblyProduct("Folder Color")]
-[assembly: AssemblyCompany("Folder Color")]
-[assembly: AssemblyVersion("1.0.6.0")]
-[assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyCompany("Atomic Lab")]
+[assembly: AssemblyVersion("1.0.7.0")]
+[assembly: AssemblyFileVersion("1.0.7.0")]
 
 namespace FluentFolderIconsUninstall
 {
