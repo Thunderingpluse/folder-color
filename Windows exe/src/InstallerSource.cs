@@ -35,9 +35,9 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Folder Color Setup")]
 [assembly: AssemblyDescription("Standalone Installer for Folder Color")]
 [assembly: AssemblyProduct("Folder Color")]
-[assembly: AssemblyCompany("Folder Color")]
-[assembly: AssemblyVersion("1.0.6.0")]
-[assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyCompany("Atomic Lab")]
+[assembly: AssemblyVersion("1.0.7.0")]
+[assembly: AssemblyFileVersion("1.0.7.0")]
 
 namespace FluentFolderIconsSetup
 {
@@ -276,7 +276,7 @@ namespace FluentFolderIconsSetup
 
     public class SetupEngine
     {
-        public const string AppVersion = "1.0.6";
+        public const string AppVersion = "1.0.7";
         private const string PayloadResourceName = "FluentSetup.payload.zip";
 
         private static bool IsWatcherRunning()
@@ -587,7 +587,7 @@ namespace FluentFolderIconsSetup
                     {
                         k.SetValue("DisplayName", "Folder Color", RegistryValueKind.String);
                         k.SetValue("DisplayVersion", AppVersion, RegistryValueKind.String);
-                        k.SetValue("Publisher", "Folder Color", RegistryValueKind.String);
+                        k.SetValue("Publisher", "Atomic Lab", RegistryValueKind.String);
                         k.SetValue("InstallLocation", installDir, RegistryValueKind.String);
                         k.SetValue("DisplayIcon", icoPath, RegistryValueKind.String);
                         k.SetValue("UninstallString", Quote(uninstExe), RegistryValueKind.String);
