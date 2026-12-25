@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -34,9 +35,9 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Folder Color")]
 [assembly: AssemblyDescription("Folder Color Picker & Dynamic Thumbnails")]
 [assembly: AssemblyProduct("Folder Color")]
-[assembly: AssemblyCompany("Folder Color")]
-[assembly: AssemblyVersion("1.0.6.0")]
-[assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyCompany("Atomic Lab")]
+[assembly: AssemblyVersion("1.0.7.0")]
+[assembly: AssemblyFileVersion("1.0.7.0")]
 
 namespace FluentColorFlyoutApp
 {
@@ -47,6 +48,7 @@ namespace FluentColorFlyoutApp
         {
             int? anchorX = null, anchorY = null;
             bool forceSettings = false;
+            bool startupWatcher = false;
             var folders = new List<string>();
 
             if (args != null)
@@ -67,6 +69,10 @@ namespace FluentColorFlyoutApp
                     {
                         forceSettings = true;
                     }
+                    else if (string.Equals(args[i], "--startup-watcher", StringComparison.OrdinalIgnoreCase))
+                    {
+                        startupWatcher = true;
+                    }
                     else
                     {
                         string cand = args[i].Trim().Trim('"');
@@ -74,6 +80,12 @@ namespace FluentColorFlyoutApp
                             folders.Add(System.IO.Path.GetFullPath(cand));
                     }
                 }
+            }
+
+            if (startupWatcher)
+            {
+                RunStartupWatcherSilent();
+                return;
             }
 
             var app = new Application();
@@ -88,6 +100,38 @@ namespace FluentColorFlyoutApp
                 var win = new FlyoutWindow(folders, anchorX, anchorY);
                 app.Run(win);
             }
+        }
+
+        private static void RunStartupWatcherSilent()
+        {
+            try
+            {
+                string pkgRoot = StoreRuntimeStager.FindPackageRoot();
+                bool isStore = StoreRuntimeStager.IsWindowsAppsPath(pkgRoot);
+                string dataDir = StoreRuntimeStager.GetDataDir(pkgRoot);
+                if (isStore)
+                {
+                    StoreRuntimeStager.EnsureStaged(pkgRoot, dataDir, null);
+                }
+                string execRoot = isStore ? dataDir : pkgRoot;
+                string watcherPy = System.IO.Path.Combine(execRoot, "engine", "watcher.py");
+                string pyw = System.IO.Path.Combine(execRoot, "runtime", "pythonw.exe");
+                if (!File.Exists(pyw)) pyw = "pythonw.exe";
+
+                if (isStore && StoreStartupTask.HasLegacyRunKey())
+                {
+                    string py = System.IO.Path.Combine(execRoot, "runtime", "python.exe");
+                    string ctxPy = System.IO.Path.Combine(execRoot, "engine", "context_menu.py");
+                    if (File.Exists(py) && File.Exists(ctxPy))
+                        UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ctxPy) + " startup-off", execRoot, true, true, 10000);
+                }
+
+                if (File.Exists(watcherPy) && !NativeWin11.IsWatcherRunning())
+                {
+                    UnpackagedLauncher.Run(pyw, UnpackagedLauncher.Quote(watcherPy), execRoot, true, false, 5000);
+                }
+            }
+            catch { }
         }
     }
 
@@ -398,11 +442,13 @@ namespace FluentColorFlyoutApp
             _anchorX = anchorX;
             _anchorY = anchorY;
             _rootDir = FindRootDir();
-            _isStorePackage = _rootDir.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0;
-            _dataDir = _isStorePackage
+            bool fromWindowsApps = _rootDir.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool hasStagedMarker = File.Exists(System.IO.Path.Combine(_rootDir, ".staged_pkg"));
+            _isStorePackage = fromWindowsApps || hasStagedMarker;
+            _dataDir = fromWindowsApps
                 ? System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FolderColorData")
                 : _rootDir;
-            if (_isStorePackage)
+            if (fromWindowsApps)
             {
                 // Stage portable runtime & engine out of read-only WindowsApps to prevent 0xc0000022
                 StoreRuntimeStager.EnsureStaged(_rootDir, _dataDir, null);
@@ -1101,18 +1147,21 @@ namespace FluentColorFlyoutApp
                 else { try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); } catch { } }
                 _optionsPopup.IsOpen = false;
             });
-            AddMenuToggle("Start watcher with Windows", IsStartupEnabled(), () =>
+            if (!_isStorePackage)
             {
-                bool on = IsStartupEnabled();
-                string cPy = System.IO.Path.Combine(_rootDir, "engine", "context_menu.py");
-                RunBackgroundPython(_pythonExe, Quote(cPy) + (on ? " startup-off" : " startup-on"));
-                if (!on && !NativeWin11.IsWatcherRunning())
+                AddMenuToggle("Start watcher with Windows", IsStartupEnabled(), () =>
                 {
-                    string wPy = System.IO.Path.Combine(_rootDir, "engine", "watcher.py");
-                    try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); } catch { }
-                }
-                _optionsPopup.IsOpen = false;
-            });
+                    bool on = IsStartupEnabled();
+                    string cPy = System.IO.Path.Combine(_rootDir, "engine", "context_menu.py");
+                    RunBackgroundPython(_pythonExe, Quote(cPy) + (on ? " startup-off" : " startup-on"));
+                    if (!on && !NativeWin11.IsWatcherRunning())
+                    {
+                        string wPy = System.IO.Path.Combine(_rootDir, "engine", "watcher.py");
+                        try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); } catch { }
+                    }
+                    _optionsPopup.IsOpen = false;
+                });
+            }
 
             if (_targetFolders.Count > 0)
             {
@@ -1151,6 +1200,8 @@ namespace FluentColorFlyoutApp
             AddMenuAction("Folder Color Settings...", () =>
             {
                 _optionsPopup.IsOpen = false;
+                if (_isStorePackage && StoreStartupTask.TryLaunchPackagedControlCenter(_dataDir))
+                    return;
                 string exe = System.IO.Path.Combine(_rootDir, "shell_ext", "FluentColorFlyout.exe");
                 if (!File.Exists(exe)) exe = Process.GetCurrentProcess().MainModule.FileName;
                 UnpackagedLauncher.Run(exe, "--settings", _rootDir, false, false, 5000);
@@ -2474,6 +2525,111 @@ namespace FluentColorFlyoutApp
         }
     }
 
+    internal static class StoreStartupTask
+    {
+        public const string TaskId = "FolderColorWatcherStartup";
+        private const int APPMODEL_ERROR_NO_PACKAGE = 15700;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetCurrentPackageFullName(ref int packageFullNameLength, StringBuilder packageFullName);
+
+        public static bool HasPackageIdentity()
+        {
+            try
+            {
+                int len = 0;
+                int rc = GetCurrentPackageFullName(ref len, null);
+                return rc != APPMODEL_ERROR_NO_PACKAGE;
+            }
+            catch { return false; }
+        }
+
+        public static bool HasLegacyRunKey()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                    return k != null && k.GetValue("FluentFolderIconsWatcher") != null;
+            }
+            catch { return false; }
+        }
+
+        public static string GetPackageFamilyNameFromMarker(string dataDir)
+        {
+            try
+            {
+                string marker = System.IO.Path.Combine(dataDir, ".staged_pkg");
+                if (!File.Exists(marker)) return null;
+                string fullName = File.ReadAllText(marker, Encoding.UTF8).Trim();
+                // FullName format: AtomicLab.FolderColor_1.0.7.0_x64__hs7c4qdfra7z2
+                int firstUnderscore = fullName.IndexOf('_');
+                int pubSep = fullName.LastIndexOf("__", StringComparison.Ordinal);
+                if (firstUnderscore > 0 && pubSep > firstUnderscore)
+                {
+                    string name = fullName.Substring(0, firstUnderscore);
+                    string pubId = fullName.Substring(pubSep + 2);
+                    if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(pubId))
+                        return name + "_" + pubId;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static bool TryLaunchPackagedControlCenter(string dataDir)
+        {
+            try
+            {
+                string pfn = GetPackageFamilyNameFromMarker(dataDir);
+                if (string.IsNullOrEmpty(pfn)) return false;
+                string uri = @"shell:AppsFolder\" + pfn + "!FolderColorApp";
+                Process.Start(new ProcessStartInfo("explorer.exe", uri) { UseShellExecute = true });
+                return true;
+            }
+            catch { return false; }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static string GetState()
+        {
+            try
+            {
+                var task = Windows.ApplicationModel.StartupTask.GetAsync(TaskId).AsTask().GetAwaiter().GetResult();
+                return task != null ? task.State.ToString() : "Unavailable";
+            }
+            catch { return "Unavailable"; }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool IsEnabled()
+        {
+            string st = GetState();
+            return string.Equals(st, "Enabled", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(st, "EnabledByPolicy", StringComparison.OrdinalIgnoreCase);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static string SetEnabled(bool enable)
+        {
+            try
+            {
+                var task = Windows.ApplicationModel.StartupTask.GetAsync(TaskId).AsTask().GetAwaiter().GetResult();
+                if (task == null) return "Unavailable";
+                if (enable)
+                {
+                    var state = task.RequestEnableAsync().AsTask().GetAwaiter().GetResult();
+                    return state.ToString();
+                }
+                else
+                {
+                    task.Disable();
+                    return "Disabled";
+                }
+            }
+            catch { return "Unavailable"; }
+        }
+    }
+
     public class ControlCenterWindow : Window
     {
         private readonly string _pkgRoot;
@@ -2561,14 +2717,13 @@ namespace FluentColorFlyoutApp
             catch { return false; }
         }
 
-        private static bool IsStartupEnabled()
+        private bool IsStartupEnabled()
         {
-            try
+            if (_isStore && StoreStartupTask.HasPackageIdentity())
             {
-                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-                    return k != null && k.GetValue("FluentFolderIconsWatcher") != null;
+                return StoreStartupTask.IsEnabled();
             }
-            catch { return false; }
+            return StoreStartupTask.HasLegacyRunKey();
         }
 
         private static bool IsWatcherRunning()
@@ -2680,8 +2835,8 @@ namespace FluentColorFlyoutApp
             titleStack.Children.Add(new TextBlock
             {
                 Text = _isStore
-                    ? "Version 1.0.6  \u2022  Microsoft Store Edition"
-                    : "Version 1.0.6  \u2022  Settings & Quick Actions",
+                    ? "Version 1.0.7  \u2022  Microsoft Store Edition"
+                    : "Version 1.0.7  \u2022  Settings & Quick Actions",
                 Foreground = _textSecondary,
                 FontSize = 11.5,
                 Margin = new Thickness(0, 2, 0, 0)
@@ -2914,11 +3069,22 @@ namespace FluentColorFlyoutApp
                         _statusText.Text = msg;
                     }));
                 });
+
+                // Migrate legacy HKCU\Run startup key (from v1.0.6) to native Microsoft Store StartupTask
+                if (_isStore && StoreStartupTask.HasPackageIdentity() && StoreStartupTask.HasLegacyRunKey())
+                {
+                    StoreStartupTask.SetEnabled(true);
+                    string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
+                    if (File.Exists(ContextPy))
+                        UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + " startup-off", ExecRoot, true, true, 10000);
+                }
+
                 Dispatcher.BeginInvoke((Action)(() =>
                 {
                     _ready = true;
                     _stageBar.Visibility = Visibility.Collapsed;
                     SetControlsEnabled(true);
+                    _cbStartup.IsChecked = IsStartupEnabled();
                     RefreshWatcherUi();
                     SetStatus("\u2713 Ready! Right-click any folder in File Explorer to use Folder Color.", true);
                 }));
@@ -2938,7 +3104,28 @@ namespace FluentColorFlyoutApp
             {
                 string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
                 UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + (wantClassic ? " install" : " uninstall"), ExecRoot, true, true, 20000);
-                UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + (wantStartup ? " startup-on" : " startup-off"), ExecRoot, true, true, 15000);
+
+                string startupMsg = null;
+                if (_isStore && StoreStartupTask.HasPackageIdentity())
+                {
+                    string st = StoreStartupTask.SetEnabled(wantStartup);
+                    // Always keep legacy HKCU\Run clean on Store edition
+                    if (StoreStartupTask.HasLegacyRunKey())
+                        UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + " startup-off", ExecRoot, true, true, 10000);
+                    if (wantStartup && string.Equals(st, "DisabledByUser", StringComparison.OrdinalIgnoreCase))
+                        startupMsg = "Startup was disabled in Windows Settings. Re-enable Folder Color in Settings \u2192 Apps \u2192 Startup.";
+                    else if (wantStartup && string.Equals(st, "DisabledByPolicy", StringComparison.OrdinalIgnoreCase))
+                        startupMsg = "Startup is restricted by system policy.";
+                    else if (wantStartup && !IsWatcherRunning() && File.Exists(WatcherPy))
+                    {
+                        string pyw = File.Exists(PythonwExe) ? PythonwExe : "pythonw.exe";
+                        UnpackagedLauncher.Run(pyw, UnpackagedLauncher.Quote(WatcherPy), ExecRoot, true, false, 5000);
+                    }
+                }
+                else
+                {
+                    UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + (wantStartup ? " startup-on" : " startup-off"), ExecRoot, true, true, 15000);
+                }
 
                 Dispatcher.BeginInvoke((Action)(() =>
                 {
@@ -2947,7 +3134,10 @@ namespace FluentColorFlyoutApp
                     _cbClassic.IsChecked = IsClassicMenuInstalled();
                     _cbStartup.IsChecked = IsStartupEnabled();
                     RefreshWatcherUi();
-                    SetStatus("\u2713 Settings saved! Right-click any folder to use Folder Color.", true);
+                    if (!string.IsNullOrEmpty(startupMsg))
+                        SetStatus(startupMsg, false);
+                    else
+                        SetStatus("\u2713 Settings saved! Right-click any folder to use Folder Color.", true);
                 }));
             });
         }
