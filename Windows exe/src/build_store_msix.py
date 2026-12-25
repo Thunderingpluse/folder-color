@@ -31,7 +31,7 @@ SDK_BIN = Path(r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64")
 MAKEAPPX = SDK_BIN / "makeappx.exe"
 MAKEPRI = SDK_BIN / "makepri.exe"
 
-VERSION = "1.0.6.0"
+VERSION = "1.0.7.0"
 OUT_MSIX = OUT_DIR / f"FolderColor_Store_{VERSION}_x64.msix"
 
 STORE_MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
@@ -40,10 +40,11 @@ STORE_MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
     xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
     xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
     xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+    xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
     xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
     xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
     xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
-    IgnorableNamespaces="uap uap10 rescap desktop4 desktop5 com">
+    IgnorableNamespaces="uap uap10 rescap desktop desktop4 desktop5 com">
 
   <Identity
       Name="AtomicLab.FolderColor"
@@ -98,6 +99,17 @@ STORE_MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
+        <desktop:Extension
+            Category="windows.startupTask"
+            Executable="shell_ext\\FluentColorFlyout.exe"
+            uap10:TrustLevel="mediumIL"
+            uap10:RuntimeBehavior="win32App"
+            uap10:Parameters="--startup-watcher">
+          <desktop:StartupTask
+              TaskId="FolderColorWatcherStartup"
+              Enabled="false"
+              DisplayName="Folder Color" />
+        </desktop:Extension>
       </Extensions>
     </Application>
   </Applications>
