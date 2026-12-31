@@ -8,9 +8,10 @@ High-resolution **Windows 11 Fluent colored folder icons** with **automatic live
 
 - **15 High-Resolution Fluent Presets** — Supersampled (`2048×2048` → multi-resolution `256..16px` `.ico`) matching Windows 11's native Fluent folder geometry and lighting.
 - **Dynamic Live File Thumbnails** — Automatically previews direct files inside colored folders (photos, PDFs, Office docs, videos, etc.) via Windows' native `IShellItemImageFactory`.
-- **Custom Color & 9-Level Liquid Glass Flyout** — Borderless translucent Windows 11 Acrylic picker anchored beside your cursor:
-  - 2D Saturation/Brightness + Rainbow Hue + Hex/RGB input + 4 Recent colors.
-  - Toggle **Glass / Translucent** with a silky grain-free 9-level **Clear → Frosted** WinUI 3 slider.
+- **Redesigned WinUI 3 Custom Color & Liquid Glass Popup (`v2.0`)** — Translucent always-active 50% Windows 11 Acrylic "Studio Split" inspector anchored beside your cursor (in both Dark & Light mode):
+  - Huge live 60 FPS interactive Fluent folder preview with Solid/Glass rendering and one-click **Files: On / Off** thumbnail preview toggle.
+  - 2D Saturation/Brightness + Rainbow Hue + Hex/RGB input + 4 Recent colors + silky-smooth 1:1 window dragging.
+  - Zero-jump **Solid | Glass** segmented switch with an always-visible 9-level grain-free **Clear → Frosted** WinUI 3 slider.
   - Selecting any preset color cleanly switches back to Solid; Glass is accessed exclusively via **Custom Color...**.
 - **Native Windows 11 & Windows 10 Integration** — Appears directly on the first right-click in Windows 11 (`IExplorerCommand` + MSIX) and optionally in the Classic menu (`Shift + Right-Click`) on Windows 10/11.
 - **Native Acrylic Control Center** — Opening **Folder Color** from the Microsoft Store or Start Menu opens a translucent Windows 11 Control Center to toggle Classic Right-Click Menu & login auto-start, manage the dynamic thumbnail watcher, restart Explorer, or bulk-refresh/reset folders—with zero UAC prompts.
@@ -29,7 +30,9 @@ High-resolution **Windows 11 Fluent colored folder icons** with **automatic live
 
 ![Native Windows 11 Right-Click Menu](store_assets/Screenshot_2_RightClick_Menu.png)
 
-![Custom Color & 9-Level Liquid Glass Acrylic Flyout](store_assets/Screenshot_3_Glass_Color_Flyout.png)
+![Custom Color & 9-Level Liquid Glass V2 Flyout (Light Mode)](store_assets/Screenshot_3_Glass_Color_Flyout.png)
+
+![Custom Color & 9-Level Liquid Glass V2 Flyout (Dark Mode)](store_assets/Screenshot_5_V2_Dark_Mode_Flyout.png)
 
 ![Colored & Glass Folders on Windows 11 Desktop](store_assets/Screenshot_4_Desktop_Wallpaper.png)
 
