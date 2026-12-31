@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Standalone Installer for Folder Color")]
 [assembly: AssemblyProduct("Folder Color")]
 [assembly: AssemblyCompany("Atomic Lab")]
-[assembly: AssemblyVersion("1.0.7.0")]
-[assembly: AssemblyFileVersion("1.0.7.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace FluentFolderIconsSetup
 {
@@ -276,7 +276,7 @@ namespace FluentFolderIconsSetup
 
     public class SetupEngine
     {
-        public const string AppVersion = "1.0.7";
+        public const string AppVersion = "2.0.0";
         private const string PayloadResourceName = "FluentSetup.payload.zip";
 
         private static bool IsWatcherRunning()
