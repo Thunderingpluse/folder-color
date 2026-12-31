@@ -38,7 +38,10 @@ def main() -> None:
     sys.stdout.flush()
 
     watcher_checked = False
-    for raw in sys.stdin:
+    while True:
+        raw = sys.stdin.readline()
+        if not raw:
+            break
         line = raw.strip()
         if not line:
             continue
