@@ -1,11 +1,14 @@
-// Compact Native Windows 11 Acrylic Custom Color Flyout (WPF, .NET 4.x)
-// Lives inside shell_ext\ as part of the single Fluent Dynamic Folder Icons extension.
-// Pops up right beside the right-click cursor with:
-//  - True Windows 11 Acrylic frosted glass transparency + rounded corners + no taskbar icon
-//  - Live 60 FPS mini Fluent folder preview + 2D Saturation/Brightness + Rainbow Hue + Hex/RGB
-//  - Strictly 4 Recent Colors persisted in config.json
-//  - One single compact dropdown menu for Dynamic thumbnail, Watcher, Startup, Refresh, Reset & Menus
-//  - Auto-dismisses on Apply, Esc, or clicking outside
+// Folder Color v2.0.0.0 — Native Windows 11 WinUI 3 Custom Color Flyout & Control Center (WPF, .NET 4.x)
+// Lives inside shell_ext\ as part of the Folder Color extension.
+// Features:
+//  - V2 "Studio Split" WinUI 3 landscape inspector with huge 132x105 live vector Fluent folder hero
+//  - Always-active 50% Windows 11 Acrylic frosted glass (never grays out when unfocused) + rounded corners
+//  - Silky-smooth 1:1 SetWindowPos drag from header or any empty area (zero Win11 Acrylic drag lag)
+//  - Zero-jump Solid | Glass segmented switch with permanently visible 9-level Clear -> Frosted slider
+//    (cleanly grayed out & disabled in Solid mode, active in accent color in Glass mode)
+//  - 2D Saturation/Brightness picker, Rainbow Hue bar, Hex/RGB input, 4 persisted Recent Colors
+//  - Live Dynamic Thumbnail preview chip synced with Options menu + warm stdio Python worker (~100ms apply)
+//  - Full Control Center for Microsoft Store & Standalone editions
 
 using System;
 using System.Collections.Generic;
@@ -16,7 +19,6 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -26,9 +28,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
-using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
-using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Folder Color Picker & Dynamic Thumbnails")]
 [assembly: AssemblyProduct("Folder Color")]
 [assembly: AssemblyCompany("Atomic Lab")]
-[assembly: AssemblyVersion("1.0.7.0")]
-[assembly: AssemblyFileVersion("1.0.7.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace FluentColorFlyoutApp
 {
@@ -137,20 +137,19 @@ namespace FluentColorFlyoutApp
 
     internal static class NativeWin11
     {
-        public const int GWL_STYLE = -16;
-        public const int WS_CAPTION = 0x00C00000;
-        public const int WS_SYSMENU = 0x00080000;
-        public const int WS_THICKFRAME = 0x00040000;
-
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
-        public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         public const int DWMWCP_ROUND = 2;
-        public const int DWMSBT_MAINWINDOW = 2;
-        public const int DWMSBT_TRANSIENTWINDOW = 3; // True Windows 11 Acrylic
 
-        [StructLayout(LayoutKind.Sequential)]
-        public struct MARGINS { public int Left, Right, Top, Bottom; }
+        private const int WCA_ACCENT_POLICY = 19;
+        private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+
+        public const uint MONITOR_DEFAULTTONEAREST = 2;
+        public const uint SYNCHRONIZE = 0x00100000;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT { public int X, Y; }
@@ -167,16 +166,37 @@ namespace FluentColorFlyoutApp
             public uint dwFlags;
         }
 
-        public const uint MONITOR_DEFAULTTONEAREST = 2;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AccentPolicy
+        {
+            public int AccentState;
+            public int AccentFlags;
+            public uint GradientColor;
+            public int AnimationId;
+        }
 
-        [DllImport("dwmapi.dll")]
-        public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowCompositionAttributeData
+        {
+            public int Attribute;
+            public IntPtr Data;
+            public int SizeOfData;
+        }
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
         [DllImport("user32.dll")]
+        private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+        [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
@@ -184,19 +204,107 @@ namespace FluentColorFlyoutApp
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO lpmi);
 
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
-
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr OpenMutex(uint dwDesiredAccess, bool bInheritHandle, string lpName);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr hObject);
 
-        public const uint SYNCHRONIZE = 0x00100000;
+        private static bool IsInteractiveElement(DependencyObject d)
+        {
+            while (d != null)
+            {
+                if (d is ButtonBase || d is TextBoxBase) return true;
+                var fe = d as FrameworkElement;
+                if (fe != null && (fe.Cursor == Cursors.Hand || fe.Cursor == Cursors.Cross || fe.Cursor == Cursors.IBeam))
+                    return true;
+                d = (d is Visual) ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            }
+            return false;
+        }
+
+        // Silky-smooth 1:1 mouse-capture drag via SetWindowPos (bypasses Win11 SC_MOVE Acrylic lag).
+        // Lets the user drag smoothly from the header OR any empty background/preview surface.
+        public static void AttachSmoothDrag(Window window, Action onDragStart = null)
+        {
+            bool dragging = false;
+            POINT startCursor = new POINT();
+            int startWinX = 0, startWinY = 0;
+
+            window.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                if (e.ButtonState != MouseButtonState.Pressed) return;
+                if (IsInteractiveElement(e.OriginalSource as DependencyObject)) return;
+
+                if (onDragStart != null) onDragStart();
+                if (Keyboard.FocusedElement is TextBoxBase)
+                    window.Focus();
+
+                IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                if (hwnd == IntPtr.Zero) return;
+
+                RECT rc;
+                if (!GetWindowRect(hwnd, out rc) || !GetCursorPos(out startCursor)) return;
+
+                startWinX = rc.Left;
+                startWinY = rc.Top;
+                dragging = true;
+                Mouse.Capture(window, CaptureMode.Element);
+                e.Handled = true;
+            };
+
+            window.PreviewMouseMove += (s, e) =>
+            {
+                if (!dragging) return;
+                if (e.LeftButton != MouseButtonState.Pressed)
+                {
+                    dragging = false;
+                    if (Mouse.Captured == window) Mouse.Capture(null);
+                    return;
+                }
+                IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                POINT cur;
+                if (hwnd != IntPtr.Zero && GetCursorPos(out cur))
+                {
+                    int nx = startWinX + (cur.X - startCursor.X);
+                    int ny = startWinY + (cur.Y - startCursor.Y);
+                    SetWindowPos(hwnd, IntPtr.Zero, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            };
+
+            window.PreviewMouseLeftButtonUp += (s, e) =>
+            {
+                if (!dragging) return;
+                IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                POINT cur;
+                if (hwnd != IntPtr.Zero && GetCursorPos(out cur))
+                {
+                    int nx = startWinX + (cur.X - startCursor.X);
+                    int ny = startWinY + (cur.Y - startCursor.Y);
+                    SetWindowPos(hwnd, IntPtr.Zero, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                dragging = false;
+                if (Mouse.Captured == window) Mouse.Capture(null);
+                e.Handled = true;
+            };
+
+            window.LostMouseCapture += (s, e) => { dragging = false; };
+        }
+
+        private static bool SetAccentPolicy(IntPtr hwnd, int state, int flags, uint abgrColor)
+        {
+            var policy = new AccentPolicy { AccentState = state, AccentFlags = flags, GradientColor = abgrColor, AnimationId = 0 };
+            int size = Marshal.SizeOf(policy);
+            IntPtr ptr = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(policy, ptr, false);
+                var data = new WindowCompositionAttributeData { Attribute = WCA_ACCENT_POLICY, Data = ptr, SizeOfData = size };
+                return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+            }
+            catch { return false; }
+            finally { Marshal.FreeHGlobal(ptr); }
+        }
 
         public static bool IsWindowsDarkMode()
         {
@@ -245,35 +353,49 @@ namespace FluentColorFlyoutApp
             return darkMode ? Color.FromRgb(0x60, 0xCD, 0xFF) : Color.FromRgb(0x00, 0x67, 0xC0);
         }
 
-        public static void ApplyWin11FlyoutAcrylic(Window window, bool darkMode)
+        // Always-active Windows 11 Acrylic on a frameless transparent WPF window (WindowStyle.None + AllowsTransparency=true).
+        // Renders true real-time Gaussian blur that stays identically frosted even when unfocused.
+        public static void ApplyWin11Acrylic(Window window, bool darkMode, int tintOpacityPct = 50)
         {
             IntPtr hwnd = new WindowInteropHelper(window).Handle;
             if (hwnd == IntPtr.Zero) return;
 
-            // Strip caption/sysmenu so zero titlebar or caption buttons appear while keeping DWM rounded corners & shadow
-            int style = GetWindowLong(hwnd, GWL_STYLE);
-            style &= ~(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME);
-            SetWindowLong(hwnd, GWL_STYLE, style);
+            tintOpacityPct = Math.Max(0, Math.Min(100, tintOpacityPct));
 
-            var src = HwndSource.FromHwnd(hwnd);
-            if (src != null && src.CompositionTarget != null)
-                src.CompositionTarget.BackgroundColor = Colors.Transparent;
-
-            var margins = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
-            DwmExtendFrameIntoClientArea(hwnd, ref margins);
-
-            int dark = darkMode ? 1 : 0;
-            DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
-
-            int corner = DWMWCP_ROUND;
-            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-
-            int backdrop = DWMSBT_TRANSIENTWINDOW;
-            int hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
-            if (hr != 0)
+            try
             {
-                int mica = DWMSBT_MAINWINDOW;
-                DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref mica, sizeof(int));
+                var src = HwndSource.FromHwnd(hwnd);
+                if (src != null && src.CompositionTarget != null)
+                    src.CompositionTarget.BackgroundColor = Colors.Transparent;
+
+                int dark = darkMode ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+
+                int corner = DWMWCP_ROUND;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+            }
+            catch { }
+
+            byte r = darkMode ? (byte)0x20 : (byte)0xF4;
+            byte g = darkMode ? (byte)0x20 : (byte)0xF6;
+            byte b = darkMode ? (byte)0x24 : (byte)0xFA;
+            int minA = darkMode ? 40 : 70;
+            int maxA = 248;
+            byte a = (byte)Math.Max(1, Math.Min(254, (int)Math.Round(minA + (maxA - minA) * (tintOpacityPct / 100.0))));
+            uint abgr = ((uint)a << 24) | ((uint)b << 16) | ((uint)g << 8) | r;
+            bool ok = SetAccentPolicy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, abgr);
+
+            var rootBorder = window.Content as Border;
+            if (rootBorder != null)
+            {
+                // Alpha=1 (visually invisible) ensures 100% hit-testing across the transparent Acrylic surface for smooth dragging.
+                // If SetWindowCompositionAttribute ever fails on an unsupported environment, fall back to a clean translucent surface.
+                rootBorder.Background = new SolidColorBrush(ok
+                    ? Color.FromArgb(1, 0, 0, 0)
+                    : (darkMode ? Color.FromArgb(0xF0, 0x20, 0x20, 0x24) : Color.FromArgb(0xF5, 0xF4, 0xF6, 0xFA)));
+                rootBorder.CornerRadius = new CornerRadius(10);
+                rootBorder.BorderBrush = new SolidColorBrush(darkMode ? Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x22, 0x00, 0x00, 0x00));
+                rootBorder.BorderThickness = new Thickness(1);
             }
         }
 
@@ -332,14 +454,369 @@ namespace FluentColorFlyoutApp
             color = Colors.Blue;
             if (string.IsNullOrWhiteSpace(text)) return false;
             string s = text.Trim().TrimStart('#');
+            if (s.Length == 3)
+            {
+                s = new string(new[] { s[0], s[0], s[1], s[1], s[2], s[2] });
+            }
             if (s.Length != 6) return false;
             int val;
             if (!int.TryParse(s, System.Globalization.NumberStyles.HexNumber, null, out val)) return false;
             color = Color.FromRgb((byte)((val >> 16) & 0xFF), (byte)((val >> 8) & 0xFF), (byte)(val & 0xFF));
             return true;
         }
+
+        public static bool TryParseRgb(string text, out Color color)
+        {
+            color = Colors.Blue;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string s = text.Trim();
+            if (s.StartsWith("rgb(", StringComparison.OrdinalIgnoreCase) && s.EndsWith(")"))
+                s = s.Substring(4, s.Length - 5);
+            var p = s.Split(',');
+            byte r, g, b;
+            if (p.Length == 3 &&
+                byte.TryParse(p[0].Trim(), out r) &&
+                byte.TryParse(p[1].Trim(), out g) &&
+                byte.TryParse(p[2].Trim(), out b))
+            {
+                color = Color.FromRgb(r, g, b);
+                return true;
+            }
+            return false;
+        }
+
+        public static Brush Frozen(Brush b)
+        {
+            if (b != null && b.CanFreeze) b.Freeze();
+            return b;
+        }
+
+        public static SolidColorBrush FrozenSolid(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            b.Freeze();
+            return b;
+        }
     }
 
+    // =========================================================================
+    // Shared WinUI 3 Design Tokens
+    // =========================================================================
+    internal sealed class WinUITheme
+    {
+        public readonly bool Dark;
+        public readonly Color Accent;
+        public readonly SolidColorBrush CardBg;
+        public readonly SolidColorBrush CardElevatedBg;
+        public readonly SolidColorBrush ControlBg;
+        public readonly SolidColorBrush ControlHoverBg;
+        public readonly SolidColorBrush BorderSubtle;
+        public readonly SolidColorBrush BorderStrong;
+        public readonly SolidColorBrush MenuBg;
+        public readonly SolidColorBrush TextPrimary;
+        public readonly SolidColorBrush TextSecondary;
+        public readonly SolidColorBrush TextTertiary;
+        public readonly SolidColorBrush AccentBrush;
+        public readonly SolidColorBrush AccentHoverBrush;
+        public readonly SolidColorBrush AccentTextBrush;
+        public readonly SolidColorBrush PillTrackBg;
+        public readonly SolidColorBrush PillActiveBg;
+        public readonly SolidColorBrush PillHoverBg;
+
+        public WinUITheme(bool darkMode)
+        {
+            Dark = darkMode;
+            Accent = NativeWin11.GetWindowsAccentColor(darkMode);
+            double luma = 0.299 * Accent.R + 0.587 * Accent.G + 0.114 * Accent.B;
+            Color accentFg = (luma > 135.0) ? Color.FromRgb(0x0B, 0x0B, 0x0D) : Colors.White;
+
+            CardBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x11, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF));
+            CardElevatedBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xDC, 0xFF, 0xFF, 0xFF));
+            ControlBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xD2, 0xFF, 0xFF, 0xFF));
+            ControlHoverBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xEE, 0xF5, 0xF7, 0xFA));
+            BorderSubtle = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x18, 0x00, 0x00, 0x00));
+            BorderStrong = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x28, 0x00, 0x00, 0x00));
+            MenuBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0xF5, 0x26, 0x26, 0x29) : Color.FromArgb(0xF8, 0xFB, 0xFB, 0xFD));
+            TextPrimary = ColorMath.FrozenSolid(darkMode ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x18, 0x18, 0x1B));
+            TextSecondary = ColorMath.FrozenSolid(darkMode ? Color.FromRgb(0xB4, 0xB4, 0xBE) : Color.FromRgb(0x5A, 0x5E, 0x66));
+            TextTertiary = ColorMath.FrozenSolid(darkMode ? Color.FromRgb(0x88, 0x88, 0x94) : Color.FromRgb(0x78, 0x7C, 0x86));
+            AccentBrush = ColorMath.FrozenSolid(Accent);
+            AccentHoverBrush = ColorMath.FrozenSolid(Color.FromArgb(0xDE, Accent.R, Accent.G, Accent.B));
+            AccentTextBrush = ColorMath.FrozenSolid(accentFg);
+            PillTrackBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x36, 0x00, 0x00, 0x00) : Color.FromArgb(0x14, 0x00, 0x00, 0x00));
+            PillActiveBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xFA, 0xFF, 0xFF, 0xFF));
+            PillHoverBg = ColorMath.FrozenSolid(darkMode ? Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
+        }
+    }
+
+    // =========================================================================
+    // High-Fidelity BIG Live Fluent Folder Hero Control (60 FPS Vector + Glass)
+    // =========================================================================
+    internal sealed class BigFluentFolderControl : Grid
+    {
+        private readonly Ellipse _ambientGlow;
+        private readonly Canvas _canvas;
+        private readonly System.Windows.Shapes.Path _backPlate;
+        private readonly System.Windows.Shapes.Path _backRim;
+        private readonly System.Windows.Shapes.Path _innerPocket;
+        private readonly Grid _thumbSheet;
+        private readonly System.Windows.Shapes.Path _frontClosed;
+        private readonly System.Windows.Shapes.Path _frontOpen;
+        private readonly System.Windows.Shapes.Path _sheenClosed;
+        private readonly System.Windows.Shapes.Path _sheenOpen;
+        private readonly System.Windows.Shapes.Path _topHighlightClosed;
+        private readonly System.Windows.Shapes.Path _topHighlightOpen;
+        private readonly bool _showGlow;
+
+        public BigFluentFolderControl(double width, double height, bool showAmbientGlow = true)
+        {
+            _showGlow = showAmbientGlow;
+            Width = width;
+            Height = height;
+            ClipToBounds = false;
+
+            // Soft color-matched radial glow mathematically centered behind the hero folder
+            double gw = width * 1.28, gh = height * 1.18;
+            var glowCanvas = new Canvas { Width = width, Height = height, IsHitTestVisible = false, ClipToBounds = false };
+            _ambientGlow = new Ellipse
+            {
+                Width = gw,
+                Height = gh,
+                IsHitTestVisible = false,
+                Opacity = showAmbientGlow ? 0.34 : 0.0,
+                Effect = new BlurEffect { Radius = 28, RenderingBias = RenderingBias.Performance }
+            };
+            Canvas.SetLeft(_ambientGlow, (width - gw) / 2.0);
+            Canvas.SetTop(_ambientGlow, (height - gh) / 2.0);
+            glowCanvas.Children.Add(_ambientGlow);
+            Children.Add(glowCanvas);
+
+            _canvas = new Canvas
+            {
+                Width = width,
+                Height = height,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 6, Direction = 270, Opacity = 0.36, Color = Colors.Black }
+            };
+
+            double sx = width / 100.0;
+            double sy = height / 80.0;
+            var scale = new ScaleTransform(sx, sy);
+            scale.Freeze();
+
+            Geometry backGeom = Geometry.Parse("M 7,1 L 34,1 C 39.5,1 42,10.5 48,10.5 L 93,10.5 C 96.8,10.5 100,13.5 100,17.5 L 100,73 C 100,76.8 96.8,80 93,80 L 7,80 C 3.2,80 0,76.8 0,73 L 0,8 C 0,4.2 3.2,1 7,1 Z");
+            Geometry innerGeom = Geometry.Parse("M 7.5,14.5 L 92.5,14.5 C 95.2,14.5 97,16.4 97,19 L 97,73 L 3,73 L 3,19 C 3,16.4 4.8,14.5 7.5,14.5 Z");
+            Geometry frontClosedGeom = Geometry.Parse("M 7,19.5 L 35.5,19.5 C 40.5,19.5 43.2,13 48.5,13 L 93,13 C 96.8,13 100,16.2 100,20 L 100,73 C 100,76.8 96.8,80 93,80 L 7,80 C 3.2,80 0,76.8 0,73 L 0,26.5 C 0,22.7 3.2,19.5 7,19.5 Z");
+            Geometry frontOpenGeom = Geometry.Parse("M 7,44.5 L 35.5,44.5 C 40.5,44.5 43.2,39 48.5,39 L 93,39 C 96.8,39 100,42.2 100,46 L 100,73 C 100,76.8 96.8,80 93,80 L 7,80 C 3.2,80 0,76.8 0,73 L 0,51.5 C 0,47.7 3.2,44.5 7,44.5 Z");
+            Geometry topHlClosedGeom = Geometry.Parse("M 3,23.5 C 4.2,21.2 5.5,20.5 7.5,20.5 L 35.5,20.5 C 40.5,20.5 43.4,14 48.5,14 L 92.8,14 C 95.5,14 97.5,15.5 98.5,17.5");
+            Geometry topHlOpenGeom = Geometry.Parse("M 3,48.5 C 4.2,46.2 5.5,45.5 7.5,45.5 L 35.5,45.5 C 40.5,45.5 43.4,40 48.5,40 L 92.8,40 C 95.5,40 97.5,41.5 98.5,43.5");
+            backGeom.Freeze(); innerGeom.Freeze(); frontClosedGeom.Freeze();
+            frontOpenGeom.Freeze(); topHlClosedGeom.Freeze(); topHlOpenGeom.Freeze();
+
+            _backPlate = new System.Windows.Shapes.Path { Data = backGeom, RenderTransform = scale };
+            _backRim = new System.Windows.Shapes.Path { Data = backGeom, RenderTransform = scale, Fill = Brushes.Transparent, IsHitTestVisible = false };
+            _innerPocket = new System.Windows.Shapes.Path { Data = innerGeom, RenderTransform = scale };
+
+            // Stylized mini live document + photo thumbnail peeking out of the folder
+            _thumbSheet = new Grid
+            {
+                Width = 66 * sx,
+                Height = 46 * sy,
+                Effect = new DropShadowEffect { BlurRadius = 7, ShadowDepth = 2, Direction = 270, Opacity = 0.25, Color = Colors.Black }
+            };
+            var docCard = new Border
+            {
+                Background = ColorMath.Frozen(new LinearGradientBrush(Color.FromRgb(0xFC, 0xFD, 0xFF), Color.FromRgb(0xE8, 0xEE, 0xF6), 90)),
+                CornerRadius = new CornerRadius(Math.Max(2.5, 4 * sx)),
+                BorderBrush = ColorMath.FrozenSolid(Color.FromArgb(0x35, 0x00, 0x00, 0x00)),
+                BorderThickness = new Thickness(0.75),
+                Padding = new Thickness(5 * sx, 4.5 * sy, 5 * sx, 4 * sy)
+            };
+            var docContent = new Grid();
+            docContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
+            docContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(4 * sx) });
+            docContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.0, GridUnitType.Star) });
+
+            var photoBox = new Border
+            {
+                CornerRadius = new CornerRadius(Math.Max(2, 2.5 * sx)),
+                Background = ColorMath.Frozen(new LinearGradientBrush(Color.FromRgb(0x63, 0xB3, 0xED), Color.FromRgb(0x3B, 0x82, 0xF6), 45)),
+                ClipToBounds = true
+            };
+            var photoCanvas = new Grid();
+            photoCanvas.Children.Add(new Ellipse
+            {
+                Width = 8 * sx,
+                Height = 8 * sx,
+                Fill = ColorMath.FrozenSolid(Color.FromRgb(0xFE, 0xF0, 0x8A)),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 3 * sy, 4 * sx, 0)
+            });
+            photoCanvas.Children.Add(new Polygon
+            {
+                Points = new PointCollection { new Point(0, 30 * sy), new Point(12 * sx, 13 * sy), new Point(24 * sx, 30 * sy) },
+                Fill = ColorMath.FrozenSolid(Color.FromArgb(0xD5, 0x1E, 0x3A, 0x8A)),
+                VerticalAlignment = VerticalAlignment.Bottom
+            });
+            photoBox.Child = photoCanvas;
+            Grid.SetColumn(photoBox, 0);
+            docContent.Children.Add(photoBox);
+
+            var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2 * sy, 0, 0) };
+            lines.Children.Add(new Border { Height = Math.Max(2, 3.2 * sy), CornerRadius = new CornerRadius(1.5), Background = ColorMath.FrozenSolid(Color.FromRgb(0x94, 0xA3, 0xB8)), Margin = new Thickness(0, 0, 2 * sx, 3.5 * sy) });
+            lines.Children.Add(new Border { Height = Math.Max(1.5, 2.4 * sy), CornerRadius = new CornerRadius(1.2), Background = ColorMath.FrozenSolid(Color.FromRgb(0xCB, 0xD5, 0xE1)), Margin = new Thickness(0, 0, 6 * sx, 3 * sy) });
+            lines.Children.Add(new Border { Height = Math.Max(1.5, 2.4 * sy), CornerRadius = new CornerRadius(1.2), Background = ColorMath.FrozenSolid(Color.FromRgb(0xCB, 0xD5, 0xE1)), Margin = new Thickness(0, 0, 1 * sx, 3 * sy) });
+            lines.Children.Add(new Border { Height = Math.Max(1.5, 2.4 * sy), CornerRadius = new CornerRadius(1.2), Background = ColorMath.FrozenSolid(Color.FromRgb(0xE2, 0xE8, 0xF0)), Margin = new Thickness(0, 0, 9 * sx, 0) });
+            Grid.SetColumn(lines, 2);
+            docContent.Children.Add(lines);
+
+            docCard.Child = docContent;
+            _thumbSheet.Children.Add(docCard);
+            Canvas.SetLeft(_thumbSheet, 17 * sx);
+            Canvas.SetTop(_thumbSheet, 17.5 * sy);
+
+            _frontClosed = new System.Windows.Shapes.Path { Data = frontClosedGeom, RenderTransform = scale };
+            _frontOpen = new System.Windows.Shapes.Path { Data = frontOpenGeom, RenderTransform = scale };
+
+            _sheenClosed = new System.Windows.Shapes.Path { Data = frontClosedGeom, RenderTransform = scale, IsHitTestVisible = false };
+            _sheenOpen = new System.Windows.Shapes.Path { Data = frontOpenGeom, RenderTransform = scale, IsHitTestVisible = false };
+
+            _topHighlightClosed = new System.Windows.Shapes.Path { Data = topHlClosedGeom, RenderTransform = scale, StrokeThickness = 1.25, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false };
+            _topHighlightOpen = new System.Windows.Shapes.Path { Data = topHlOpenGeom, RenderTransform = scale, StrokeThickness = 1.25, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, IsHitTestVisible = false };
+
+            _canvas.Children.Add(_backPlate);
+            _canvas.Children.Add(_backRim);
+            _canvas.Children.Add(_innerPocket);
+            _canvas.Children.Add(_thumbSheet);
+            _canvas.Children.Add(_frontClosed);
+            _canvas.Children.Add(_frontOpen);
+            _canvas.Children.Add(_sheenClosed);
+            _canvas.Children.Add(_sheenOpen);
+            _canvas.Children.Add(_topHighlightClosed);
+            _canvas.Children.Add(_topHighlightOpen);
+
+            Children.Add(_canvas);
+        }
+
+        public void Update(Color mid, bool glassEnabled, int glassFrost, bool dynamicEnabled)
+        {
+            double h, s, v;
+            ColorMath.RgbToHsv(mid.R, mid.G, mid.B, out h, out s, out v);
+
+            Color backTop = ColorMath.HsvToColor(h, Math.Min(1.0, s * 1.05), Math.Max(0.08, v * 0.84));
+            Color backBot = ColorMath.HsvToColor(h, Math.Min(1.0, s * 1.15), Math.Max(0.05, v * 0.64));
+            Color innerC = ColorMath.HsvToColor(h, s * 0.35, Math.Min(1.0, Math.Max(0.55, v * 0.45 + 0.52)));
+            Color fTop = ColorMath.HsvToColor(h, s * 0.82, Math.Min(1.0, v * 1.12 + 0.05));
+            Color fMid = ColorMath.HsvToColor(h, Math.Min(1.0, s * 0.98), Math.Max(0.10, v * 0.96));
+            Color fBot = ColorMath.HsvToColor(h, Math.Min(1.0, s * 1.12), Math.Max(0.06, v * 0.78));
+
+            if (_showGlow)
+            {
+                _ambientGlow.Fill = ColorMath.Frozen(new RadialGradientBrush(
+                    Color.FromArgb(glassEnabled ? (byte)0x88 : (byte)0xAA, mid.R, mid.G, mid.B),
+                    Color.FromArgb(0x00, mid.R, mid.G, mid.B)));
+            }
+
+            if (glassEnabled)
+            {
+                double ff = glassFrost / 100.0;
+                byte aBack = (byte)Math.Max(46, Math.Min(232, (int)Math.Round((0.20 + 0.62 * ff) * 255.0)));
+                byte aTop = (byte)Math.Max(40, Math.Min(226, (int)Math.Round((0.16 + 0.66 * ff) * 255.0)));
+                byte aBot = (byte)Math.Max(66, Math.Min(240, (int)Math.Round((0.26 + 0.62 * ff) * 255.0)));
+                double frostMix = 0.05 + 0.48 * ff;
+
+                Func<Color, Color> lift = c => Color.FromRgb(
+                    (byte)(c.R * (1.0 - frostMix) + 255.0 * frostMix),
+                    (byte)(c.G * (1.0 - frostMix) + 255.0 * frostMix),
+                    (byte)(c.B * (1.0 - frostMix) + 255.0 * frostMix));
+
+                Color bT = lift(backTop), bB = lift(backBot);
+                Color fT = lift(fTop), fB = lift(fBot);
+
+                _backPlate.Fill = ColorMath.Frozen(new LinearGradientBrush(
+                    Color.FromArgb(aBack, bT.R, bT.G, bT.B),
+                    Color.FromArgb((byte)Math.Min(245, aBack + 18), bB.R, bB.G, bB.B), 90));
+                _backRim.Stroke = ColorMath.FrozenSolid(Color.FromArgb((byte)(150 + 60 * (1 - ff)), 255, 255, 255));
+                _backRim.StrokeThickness = 1.25;
+
+                _innerPocket.Fill = ColorMath.FrozenSolid(Color.FromArgb((byte)(30 + 70 * ff), 255, 255, 255));
+
+                var fgGlass = ColorMath.Frozen(new LinearGradientBrush(
+                    Color.FromArgb(aTop, fT.R, fT.G, fT.B),
+                    Color.FromArgb(aBot, fB.R, fB.G, fB.B), 90));
+                var rimBrush = ColorMath.Frozen(new LinearGradientBrush(
+                    Color.FromArgb(235, 255, 255, 255),
+                    Color.FromArgb(110, 255, 255, 255), 90));
+
+                _frontClosed.Fill = fgGlass;
+                _frontClosed.Stroke = rimBrush;
+                _frontClosed.StrokeThickness = 1.6;
+                _frontOpen.Fill = fgGlass;
+                _frontOpen.Stroke = rimBrush;
+                _frontOpen.StrokeThickness = 1.6;
+
+                byte sheenPeak = (byte)Math.Round(108 - 46 * ff);
+                var sheenBrush = ColorMath.Frozen(new LinearGradientBrush(new GradientStopCollection
+                {
+                    new GradientStop(Color.FromArgb(sheenPeak, 255, 255, 255), 0.00),
+                    new GradientStop(Color.FromArgb((byte)(sheenPeak / 3), 255, 255, 255), 0.36),
+                    new GradientStop(Color.FromArgb(0, 255, 255, 255), 0.56),
+                    new GradientStop(Color.FromArgb((byte)(sheenPeak / 4), 255, 255, 255), 1.00)
+                }, new Point(0, 0), new Point(0.85, 1)));
+                _sheenClosed.Fill = sheenBrush;
+                _sheenOpen.Fill = sheenBrush;
+
+                var hlGlass = ColorMath.FrozenSolid(Color.FromArgb(215, 255, 255, 255));
+                _topHighlightClosed.Stroke = hlGlass;
+                _topHighlightOpen.Stroke = hlGlass;
+            }
+            else
+            {
+                _backPlate.Fill = ColorMath.Frozen(new LinearGradientBrush(backTop, backBot, 90));
+                _backRim.Stroke = null;
+                _innerPocket.Fill = ColorMath.FrozenSolid(innerC);
+
+                var fg = ColorMath.Frozen(new LinearGradientBrush(new GradientStopCollection
+                {
+                    new GradientStop(fTop, 0.0),
+                    new GradientStop(fMid, 0.45),
+                    new GradientStop(fBot, 1.0)
+                }, 90));
+                _frontClosed.Fill = fg;
+                _frontClosed.Stroke = null;
+                _frontOpen.Fill = fg;
+                _frontOpen.Stroke = null;
+
+                var subtleSheen = ColorMath.Frozen(new LinearGradientBrush(
+                    Color.FromArgb(46, 255, 255, 255),
+                    Color.FromArgb(0, 255, 255, 255),
+                    new Point(0.5, 0), new Point(0.5, 0.45)));
+                _sheenClosed.Fill = subtleSheen;
+                _sheenOpen.Fill = subtleSheen;
+
+                var hlSolid = ColorMath.FrozenSolid(Color.FromArgb(95, 255, 255, 255));
+                _topHighlightClosed.Stroke = hlSolid;
+                _topHighlightOpen.Stroke = hlSolid;
+            }
+
+            Visibility ov = dynamicEnabled ? Visibility.Visible : Visibility.Collapsed;
+            Visibility cv = dynamicEnabled ? Visibility.Collapsed : Visibility.Visible;
+            _innerPocket.Visibility = ov;
+            _thumbSheet.Visibility = ov;
+            _frontOpen.Visibility = ov;
+            _sheenOpen.Visibility = ov;
+            _topHighlightOpen.Visibility = ov;
+            _frontClosed.Visibility = cv;
+            _sheenClosed.Visibility = cv;
+            _topHighlightClosed.Visibility = cv;
+        }
+    }
+
+    // =========================================================================
+    // V2 "Studio Split" Custom Color Flyout Window (Production)
+    // =========================================================================
     public class FlyoutWindow : Window
     {
         private readonly string _rootDir;
@@ -348,20 +825,10 @@ namespace FluentColorFlyoutApp
         private readonly string _pythonExe;
         private readonly string _pythonwExe;
         private readonly bool _darkMode;
-        private readonly Color _accent;
+        private readonly WinUITheme _theme;
         private readonly List<string> _targetFolders;
         private readonly int? _anchorX;
         private readonly int? _anchorY;
-
-        private readonly SolidColorBrush _glassTint;
-        private readonly SolidColorBrush _surfaceBg;
-        private readonly SolidColorBrush _borderBrush;
-        private readonly SolidColorBrush _hoverBg;
-        private readonly SolidColorBrush _menuBg;
-        private readonly SolidColorBrush _textPrimary;
-        private readonly SolidColorBrush _textSecondary;
-        private readonly SolidColorBrush _accentBrush;
-        private readonly SolidColorBrush _accentTextBrush;
 
         private static readonly int[] GlassLevels = new[] { 0, 12, 25, 38, 50, 62, 75, 88, 100 };
 
@@ -389,34 +856,36 @@ namespace FluentColorFlyoutApp
         private double _val = 0.90;
         private bool _dynamicEnabled = true;
         private bool _glassEnabled = false;
-        private int _glassFrost = 62; // 0% = Clear tinted glass, 100% = Proper frosted glass
+        private int _glassFrost = 62;
         private bool _rgbMode = false;
         private bool _updatingInputs = false;
         private bool _isArmedToDismiss = false;
         private bool _busy = false;
+        private bool _inModalDialog = false;
         private volatile bool _isClosing = false;
+        private DateTime _optionsPopupClosedAt = DateTime.MinValue;
         private List<string> _recentColors = new List<string> { "#4F46E5", "#A569D7", "#7CD088", "#EE700E" };
         private Dictionary<string, bool> _recentGlass = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
-        // Warm persistent Python worker (lives ONLY while flyout is open -> ~100ms instant apply!)
+        // Warm persistent Python worker (lives ONLY while flyout is open -> ~90-140ms instant apply!)
         private Process _workerProc;
         private readonly object _workerLock = new object();
         private DispatcherTimer _autoCloseTimer;
         private DispatcherTimer _appliedFeedbackTimer;
         private DispatcherTimer _saveFeedbackTimer;
 
-        // Live mini folder preview
-        private System.Windows.Shapes.Path _prevBack;
-        private System.Windows.Shapes.Path _prevInner;
-        private Border _prevDoc;
-        private System.Windows.Shapes.Path _prevFrontClosed;
-        private System.Windows.Shapes.Path _prevFrontOpen;
-
-        // Picker controls
+        // V2 Studio Split controls
         private TextBlock _folderTitle;
+        private TextBlock _previewFolderName;
+        private TextBlock _previewMeta;
+        private TextBlock _thumbChipText;
+        private BigFluentFolderControl _bigFolder;
         private Button _optionsBtn;
         private Popup _optionsPopup;
         private StackPanel _optionsMenuStack;
+
+        private Action<bool> _setPillVisual;
+        private Action<bool> _setSliderEnabled;
 
         private Canvas _svCanvas;
         private Rectangle _svHueRect;
@@ -429,10 +898,6 @@ namespace FluentColorFlyoutApp
 
         private Button _formatBtn;
         private TextBox _codeInput;
-        private Border _swatchPreview;
-        private CheckBox _glassSwitch;
-        private Border _glassSlidersCard;
-        private TextBlock _frostPctLabel;
         private StackPanel _recentPanel;
         private Button _applyBtn;
 
@@ -450,31 +915,20 @@ namespace FluentColorFlyoutApp
                 : _rootDir;
             if (fromWindowsApps)
             {
-                // Stage portable runtime & engine out of read-only WindowsApps to prevent 0xc0000022
                 StoreRuntimeStager.EnsureStaged(_rootDir, _dataDir, null);
                 _rootDir = _dataDir;
             }
             _pythonwExe = ResolvePythonExe(true);
             _pythonExe = ResolvePythonExe(false);
             _darkMode = NativeWin11.IsWindowsDarkMode();
-            _accent = NativeWin11.GetWindowsAccentColor(_darkMode);
-
-            // Translucent Windows 11 Acrylic surfaces
-            _glassTint = new SolidColorBrush(_darkMode ? Color.FromArgb(0x5A, 0x1A, 0x1A, 0x1A) : Color.FromArgb(0x88, 0xF6, 0xF6, 0xF6));
-            _surfaceBg = new SolidColorBrush(_darkMode ? Color.FromArgb(0x6E, 0x2A, 0x2A, 0x2A) : Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF));
-            _borderBrush = new SolidColorBrush(_darkMode ? Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x22, 0x00, 0x00, 0x00));
-            _hoverBg = new SolidColorBrush(_darkMode ? Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x16, 0x00, 0x00, 0x00));
-            _menuBg = new SolidColorBrush(_darkMode ? Color.FromArgb(0xF2, 0x26, 0x26, 0x26) : Color.FromArgb(0xF7, 0xFA, 0xFA, 0xFA));
-            _textPrimary = new SolidColorBrush(_darkMode ? Color.FromRgb(0xF5, 0xF5, 0xF5) : Color.FromRgb(0x1A, 0x1A, 0x1A));
-            _textSecondary = new SolidColorBrush(_darkMode ? Color.FromRgb(0xAD, 0xAD, 0xAD) : Color.FromRgb(0x60, 0x60, 0x60));
-            _accentBrush = new SolidColorBrush(_accent);
-            _accentTextBrush = new SolidColorBrush(_darkMode ? Color.FromRgb(0x0B, 0x0B, 0x0B) : Colors.White);
+            _theme = new WinUITheme(_darkMode);
 
             Title = "Folder Color";
-            Width = 304;
+            Width = 492;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.NoResize;
-            WindowStyle = WindowStyle.SingleBorderWindow;
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
             ShowInTaskbar = false;
             Topmost = true;
             Background = Brushes.Transparent;
@@ -482,51 +936,74 @@ namespace FluentColorFlyoutApp
             UseLayoutRounding = true;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-            var chrome = new WindowChrome
-            {
-                CaptionHeight = 0,
-                GlassFrameThickness = new Thickness(-1),
-                CornerRadius = new CornerRadius(8),
-                ResizeBorderThickness = new Thickness(0),
-                UseAeroCaptionButtons = false
-            };
-            WindowChrome.SetWindowChrome(this, chrome);
-
             LoadConfigState();
             BuildUi();
 
-            SourceInitialized += (s, e) => NativeWin11.ApplyWin11FlyoutAcrylic(this, _darkMode);
+            SourceInitialized += (s, e) =>
+            {
+                NativeWin11.ApplyWin11Acrylic(this, _darkMode, 50);
+                var src = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+                if (src != null)
+                {
+                    src.AddHook((IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+                    {
+                        if (msg == 0x0100 && wParam.ToInt32() == 0x1B) // WM_KEYDOWN + VK_ESCAPE
+                        {
+                            if (_optionsPopup != null && _optionsPopup.IsOpen) _optionsPopup.IsOpen = false;
+                            else SafeClose();
+                            handled = true;
+                        }
+                        return IntPtr.Zero;
+                    });
+                }
+            };
             Loaded += OnLoaded;
+            Closing += (s, e) => { _isClosing = true; };
             Closed += (s, e) => StopWarmWorker();
 
-            // 30-second max inactivity auto-close timer (resets on any user interaction inside flyout)
+            NativeWin11.AttachSmoothDrag(this, () =>
+            {
+                if (_optionsPopup != null && _optionsPopup.IsOpen)
+                    _optionsPopup.IsOpen = false;
+            });
+
+            // 30-second inactivity auto-close timer (handledEventsToo: true so smooth-drag also resets timer!)
             _autoCloseTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
             _autoCloseTimer.Tick += (s, e) =>
             {
                 _autoCloseTimer.Stop();
-                if (!_busy) Close();
+                if (!_busy && !_inModalDialog) SafeClose();
             };
-            PreviewMouseDown += (s, e) => ResetAutoCloseTimer();
-            PreviewMouseMove += (s, e) => { if (Mouse.LeftButton == MouseButtonState.Pressed) ResetAutoCloseTimer(); };
-            PreviewKeyDown += (s, e) => ResetAutoCloseTimer();
+            AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler((s, e) => ResetAutoCloseTimer()), true);
+            AddHandler(PreviewMouseMoveEvent, new MouseEventHandler((s, e) => { if (e.LeftButton == MouseButtonState.Pressed) ResetAutoCloseTimer(); }), true);
+            AddHandler(PreviewKeyDownEvent, new KeyEventHandler((s, e) => ResetAutoCloseTimer()), true);
 
-            KeyDown += (s, e) =>
+            PreviewKeyDown += (s, e) =>
             {
                 if (e.Key == Key.Escape)
                 {
-                    if (_optionsPopup.IsOpen) _optionsPopup.IsOpen = false;
-                    else Close();
+                    if (_optionsPopup != null && _optionsPopup.IsOpen) _optionsPopup.IsOpen = false;
+                    else SafeClose();
+                    e.Handled = true;
                 }
-                else if (e.Key == Key.Enter && !_optionsPopup.IsOpen)
+                else if (e.Key == Key.Enter && (_optionsPopup == null || !_optionsPopup.IsOpen) && !(Keyboard.FocusedElement is ButtonBase))
                 {
                     ApplyColorStayOpen();
+                    e.Handled = true;
                 }
             };
             Deactivated += (s, e) =>
             {
-                if (_isArmedToDismiss && !_busy && !_optionsPopup.IsOpen)
-                    Close();
+                if (!_isClosing && _isArmedToDismiss && !_busy && !_inModalDialog && (_optionsPopup == null || !_optionsPopup.IsOpen))
+                    SafeClose();
             };
+        }
+
+        private void SafeClose()
+        {
+            if (_isClosing) return;
+            _isClosing = true;
+            try { Close(); } catch { }
         }
 
         private void ResetAutoCloseTimer()
@@ -540,10 +1017,9 @@ namespace FluentColorFlyoutApp
         {
             if (_targetFolders.Count == 0 && !_anchorX.HasValue && !_anchorY.HasValue)
             {
-                // Launched directly from Microsoft Store "Open" or Start -> center cleanly on screen
                 Rect wa = SystemParameters.WorkArea;
                 double w = ActualWidth > 0 ? ActualWidth : Width;
-                double h = ActualHeight > 0 ? ActualHeight : 380;
+                double h = ActualHeight > 0 ? ActualHeight : 360;
                 Left = wa.Left + (wa.Width - w) / 2.0;
                 Top = wa.Top + (wa.Height - h) / 2.0;
             }
@@ -553,9 +1029,9 @@ namespace FluentColorFlyoutApp
             }
             UpdateColorVisuals();
             Activate();
+            Keyboard.Focus(this);
             StartWarmWorkerAsync();
             ResetAutoCloseTimer();
-            // Only auto-dismiss on click-outside when launched as a right-click context flyout
             if (_targetFolders.Count > 0)
             {
                 Task.Delay(350).ContinueWith(_ =>
@@ -586,6 +1062,15 @@ namespace FluentColorFlyoutApp
             return 4;
         }
 
+        private static string FrostDescriptor(int pct)
+        {
+            if (pct <= 12) return "Crystal";
+            if (pct <= 38) return "Clear Tint";
+            if (pct <= 62) return "Satin Glass";
+            if (pct <= 88) return "Soft Frost";
+            return "Full Frosted";
+        }
+
         private static string ReadLineWithTimeout(StreamReader reader, int timeoutMs)
         {
             var t = Task.Run(() =>
@@ -596,6 +1081,8 @@ namespace FluentColorFlyoutApp
             return t.Wait(timeoutMs) ? t.Result : null;
         }
 
+        private Process _startingWorkerProc;
+
         private void StartWarmWorkerAsync()
         {
             if (_isClosing) return;
@@ -603,32 +1090,56 @@ namespace FluentColorFlyoutApp
             {
                 lock (_workerLock)
                 {
-                    if (_isClosing || (_workerProc != null && !_workerProc.HasExited)) return;
-                    try
+                    if (_isClosing || (_workerProc != null && !_workerProc.HasExited) || _startingWorkerProc != null)
+                        return;
+                }
+                Process p = null;
+                try
+                {
+                    string workerPy = System.IO.Path.Combine(_rootDir, "engine", "worker_stdio.py");
+                    var psi = new ProcessStartInfo(_pythonExe, Quote(workerPy))
                     {
-                        string workerPy = System.IO.Path.Combine(_rootDir, "engine", "worker_stdio.py");
-                        var psi = new ProcessStartInfo(_pythonExe, Quote(workerPy))
-                        {
-                            WorkingDirectory = _rootDir,
-                            UseShellExecute = false,
-                            CreateNoWindow = true,
-                            RedirectStandardInput = true,
-                            RedirectStandardOutput = true,
-                            RedirectStandardError = true,
-                            StandardOutputEncoding = Encoding.UTF8
-                        };
-                        var p = Process.Start(psi);
-                        // Drain stderr asynchronously so >4KB of warnings/tracebacks can NEVER deadlock the pipe
-                        p.ErrorDataReceived += (s, e) => { };
-                        p.BeginErrorReadLine();
+                        WorkingDirectory = _rootDir,
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8
+                    };
+                    p = Process.Start(psi);
+                    p.ErrorDataReceived += (s, e) => { };
+                    p.BeginErrorReadLine();
 
-                        string ready = ReadLineWithTimeout(p.StandardOutput, 10000);
-                        if (!string.IsNullOrEmpty(ready) && !_isClosing)
+                    lock (_workerLock)
+                    {
+                        if (_isClosing)
+                        {
+                            try { p.Kill(); } catch { }
+                            return;
+                        }
+                        _startingWorkerProc = p;
+                    }
+
+                    // Wait for ready OUTSIDE _workerLock so closing the flyout early NEVER blocks the UI thread!
+                    string ready = ReadLineWithTimeout(p.StandardOutput, 10000);
+
+                    lock (_workerLock)
+                    {
+                        if (_startingWorkerProc == p) _startingWorkerProc = null;
+                        if (!string.IsNullOrEmpty(ready) && !_isClosing && !p.HasExited)
                             _workerProc = p;
                         else
-                            try { p.Kill(); } catch { }
+                            try { if (!p.HasExited) p.Kill(); } catch { }
                     }
-                    catch { }
+                }
+                catch
+                {
+                    lock (_workerLock)
+                    {
+                        if (_startingWorkerProc == p) _startingWorkerProc = null;
+                    }
+                    try { if (p != null && !p.HasExited) p.Kill(); } catch { }
                 }
             });
         }
@@ -639,23 +1150,32 @@ namespace FluentColorFlyoutApp
             if (_autoCloseTimer != null) _autoCloseTimer.Stop();
             if (_appliedFeedbackTimer != null) _appliedFeedbackTimer.Stop();
             if (_saveFeedbackTimer != null) _saveFeedbackTimer.Stop();
+            Process toStop = null;
+            Process toKill = null;
             lock (_workerLock)
             {
-                if (_workerProc != null)
+                toStop = _workerProc;
+                _workerProc = null;
+                toKill = _startingWorkerProc;
+                _startingWorkerProc = null;
+            }
+            if (toKill != null)
+            {
+                try { if (!toKill.HasExited) toKill.Kill(); } catch { }
+            }
+            if (toStop != null)
+            {
+                try
                 {
-                    try
+                    if (!toStop.HasExited)
                     {
-                        if (!_workerProc.HasExited)
-                        {
-                            _workerProc.StandardInput.WriteLine("{\"cmd\":\"quit\"}");
-                            _workerProc.StandardInput.Flush();
-                            _workerProc.StandardInput.Close();
-                            if (!_workerProc.WaitForExit(400)) _workerProc.Kill();
-                        }
+                        toStop.StandardInput.WriteLine("{\"cmd\":\"quit\"}");
+                        toStop.StandardInput.Flush();
+                        toStop.StandardInput.Close();
+                        if (!toStop.WaitForExit(350)) toStop.Kill();
                     }
-                    catch { try { _workerProc.Kill(); } catch { } }
-                    _workerProc = null;
                 }
+                catch { try { toStop.Kill(); } catch { } }
             }
         }
 
@@ -671,7 +1191,6 @@ namespace FluentColorFlyoutApp
                     string resp = ReadLineWithTimeout(_workerProc.StandardOutput, timeoutMs);
                     if (resp == null)
                     {
-                        // Worker hung or crashed -> terminate and allow fallback + clean respawn
                         try { if (!_workerProc.HasExited) _workerProc.Kill(); } catch { }
                         _workerProc = null;
                         return false;
@@ -696,6 +1215,12 @@ namespace FluentColorFlyoutApp
                 .Replace("\r", "\\r")
                 .Replace("\n", "\\n")
                 .Replace("\t", "\\t") + "\"";
+        }
+
+        private static string PySingleQuoteEsc(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\\", "\\\\").Replace("'", "\\'");
         }
 
         private Rect GetMonitorWorkAreaDip(int px, int py)
@@ -739,7 +1264,6 @@ namespace FluentColorFlyoutApp
                 py = pt.Y;
             }
 
-            // Convert physical screen pixels -> WPF DIPs and clamp against the ACTUAL monitor under the cursor
             double dipX = px, dipY = py;
             var src = PresentationSource.FromVisual(this);
             if (src != null && src.CompositionTarget != null)
@@ -750,9 +1274,8 @@ namespace FluentColorFlyoutApp
             }
             Rect wa = GetMonitorWorkAreaDip(px, py);
 
-            // Place right beside the cursor (offset slightly to the right & aligned neatly)
             double w = ActualWidth > 0 ? ActualWidth : Width;
-            double h = ActualHeight > 0 ? ActualHeight : 380;
+            double h = ActualHeight > 0 ? ActualHeight : 360;
 
             double left = dipX + 14;
             if (left + w > wa.Right - 10)
@@ -777,11 +1300,9 @@ namespace FluentColorFlyoutApp
 
         private string ResolvePythonExe(bool windowless)
         {
-            // 1. Prefer bundled portable runtime inside MSIX / standalone install
             string bundled = System.IO.Path.Combine(_rootDir, "runtime", windowless ? "pythonw.exe" : "python.exe");
             if (File.Exists(bundled)) return bundled;
 
-            // 2. Fallback to shell_ext\pythonw_path.txt
             string cfg = System.IO.Path.Combine(_rootDir, "shell_ext", "pythonw_path.txt");
             if (File.Exists(cfg))
             {
@@ -797,113 +1318,230 @@ namespace FluentColorFlyoutApp
             return windowless ? "pythonw.exe" : "python.exe";
         }
 
+        private string GetFolderDisplayName()
+        {
+            if (_targetFolders.Count == 0) return "Folder Color";
+            if (_targetFolders.Count == 1)
+            {
+                string nm = System.IO.Path.GetFileName(_targetFolders[0]);
+                return string.IsNullOrEmpty(nm) ? _targetFolders[0] : nm;
+            }
+            return _targetFolders.Count + " folders selected";
+        }
+
+        private void SetDynamicEnabled(bool val)
+        {
+            _dynamicEnabled = val;
+            if (_thumbChipText != null)
+                _thumbChipText.Text = _dynamicEnabled ? "Files: On" : "Files: Off";
+            UpdateBigFolderVisuals();
+        }
+
+        private void SetGlassEnabled(bool isGlass)
+        {
+            _glassEnabled = isGlass;
+            if (_setPillVisual != null) _setPillVisual(isGlass);
+            if (_setSliderEnabled != null) _setSliderEnabled(isGlass);
+            UpdateBigFolderVisuals();
+        }
+
         private void BuildUi()
         {
             var root = new Border
             {
-                Background = _glassTint,
+                Background = Brushes.Transparent,
                 Padding = new Thickness(14, 12, 14, 14)
             };
 
-            var stack = new StackPanel();
+            var outer = new StackPanel();
+            string folderDisp = GetFolderDisplayName();
 
-            // 1. Ultra-compact Header Row (Live mini folder + folder name + single Options dropdown)
+            // 1. Clean WinUI 3 Header Bar (Folder name left + Options dropdown & Close right)
             var hdr = new Grid { Margin = new Thickness(0, 0, 0, 10), Background = Brushes.Transparent };
-            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            hdr.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
-
-            var miniFolder = BuildMiniFolderPreview(34, 27);
-            miniFolder.Margin = new Thickness(0, 0, 9, 0);
-            Grid.SetColumn(miniFolder, 0);
-            hdr.Children.Add(miniFolder);
-
-            string folderDisp = _targetFolders.Count == 0
-                ? "Folder Color"
-                : (_targetFolders.Count == 1
-                    ? (string.IsNullOrEmpty(System.IO.Path.GetFileName(_targetFolders[0])) ? _targetFolders[0] : System.IO.Path.GetFileName(_targetFolders[0]))
-                    : _targetFolders.Count + " folders selected");
 
             _folderTitle = new TextBlock
             {
                 Text = folderDisp,
-                Foreground = _textPrimary,
+                Foreground = _theme.TextPrimary,
                 FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(2, 0, 10, 0)
             };
-            Grid.SetColumn(_folderTitle, 1);
+            Grid.SetColumn(_folderTitle, 0);
             hdr.Children.Add(_folderTitle);
 
-            // Single Options Dropdown + subtle Close button
             var hdrRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            _optionsBtn = MakeCompactButton("\u2699  \u25BE", false, ToggleOptionsDropdown);
-            _optionsBtn.Height = 26;
+            _optionsBtn = MakeWinUIButton("\u2699  \u25BE", false, ToggleOptionsDropdown, 26, 11.5);
             _optionsBtn.Padding = new Thickness(8, 0, 8, 0);
-            _optionsBtn.FontSize = 11.5;
             _optionsBtn.ToolTip = "Folder color options";
             hdrRight.Children.Add(_optionsBtn);
 
-            var closeBtn = MakeCompactButton("\u2715", false, () => Close());
+            var closeBtn = MakeWinUIButton("\u2715", false, SafeClose, 26, 10.5);
             closeBtn.Width = 26;
-            closeBtn.Height = 26;
-            closeBtn.FontSize = 10.5;
             closeBtn.Margin = new Thickness(5, 0, 0, 0);
             closeBtn.ToolTip = "Close (Esc)";
             hdrRight.Children.Add(closeBtn);
 
-            Grid.SetColumn(hdrRight, 2);
+            Grid.SetColumn(hdrRight, 1);
             hdr.Children.Add(hdrRight);
-            stack.Children.Add(hdr);
 
-            // Single Options Dropdown Popup
+            // Single Compact Options Dropdown Popup
             _optionsMenuStack = new StackPanel();
             var popBorder = new Border
             {
-                Background = _menuBg,
-                BorderBrush = _borderBrush,
+                Background = _theme.MenuBg,
+                BorderBrush = _theme.BorderStrong,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(4),
                 MinWidth = 224,
-                Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 4, Opacity = 0.45, Color = Colors.Black },
+                Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 4, Opacity = 0.42, Color = Colors.Black },
                 Child = _optionsMenuStack
             };
             _optionsPopup = new Popup
             {
                 PlacementTarget = _optionsBtn,
                 Placement = PlacementMode.Bottom,
-                HorizontalOffset = -170,
+                HorizontalOffset = -143,
                 VerticalOffset = 4,
                 AllowsTransparency = true,
                 StaysOpen = false,
                 PopupAnimation = PopupAnimation.Fade,
                 Child = popBorder
             };
-            stack.Children.Add(_optionsPopup);
+            _optionsPopup.Closed += (s, e) =>
+            {
+                _optionsPopupClosedAt = DateTime.UtcNow;
+                if (IsActive && Keyboard.FocusedElement == null) Focus();
+            };
+            hdr.Children.Add(_optionsPopup);
+            outer.Children.Add(hdr);
 
-            // 2. Rounded 2D Saturation / Brightness Square (thumb sits above clip so corners never clip the ring!)
-            var svHost = new Grid { Height = 144, Margin = new Thickness(0, 0, 0, 11) };
+            // 2. V2 "Studio Split" Two-Column Body
+            var cols = new Grid();
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(192) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            cols.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            // LEFT PANE: Dedicated Hero Folder Card + Solid/Glass Switch + Apply
+            var leftCard = new Border
+            {
+                Background = _theme.CardBg,
+                BorderBrush = _theme.BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 12, 12, 12)
+            };
+            var leftDock = new DockPanel();
+
+            var bottomLeft = new StackPanel();
+            var seg = MakeSegmentedPill("Solid", "Glass", _glassEnabled, out _setPillVisual, isGlass =>
+            {
+                SetGlassEnabled(isGlass);
+            });
+            seg.Margin = new Thickness(0, 0, 0, 9);
+            bottomLeft.Children.Add(seg);
+
+            _applyBtn = MakeWinUIButton("Apply color", true, ApplyColorStayOpen, 34, 12.5);
+            bottomLeft.Children.Add(_applyBtn);
+            DockPanel.SetDock(bottomLeft, Dock.Bottom);
+            leftDock.Children.Add(bottomLeft);
+
+            var previewCenter = new Grid();
+
+            // Live Dynamic Thumbnail Toggle Chip (synced with Options menu & real dynamic setting)
+            var thumbChip = new Border
+            {
+                Background = _theme.ControlBg,
+                BorderBrush = _theme.BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 2.5, 6, 2.5),
+                Cursor = Cursors.Hand,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                ToolTip = "Toggle live file thumbnail preview (Dynamic vs. Closed folder)"
+            };
+            _thumbChipText = new TextBlock
+            {
+                Text = _dynamicEnabled ? "Files: On" : "Files: Off",
+                Foreground = _theme.TextSecondary,
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold
+            };
+            thumbChip.Child = _thumbChipText;
+            thumbChip.MouseEnter += (s, e) => thumbChip.Background = _theme.ControlHoverBg;
+            thumbChip.MouseLeave += (s, e) => thumbChip.Background = _theme.ControlBg;
+            thumbChip.MouseLeftButtonUp += (s, e) => SetDynamicEnabled(!_dynamicEnabled);
+            previewCenter.Children.Add(thumbChip);
+
+            var folderStack = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Margin = new Thickness(0, 14, 0, 10)
+            };
+            _bigFolder = new BigFluentFolderControl(132, 105, true)
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            folderStack.Children.Add(_bigFolder);
+
+            _previewFolderName = new TextBlock
+            {
+                Text = folderDisp,
+                Foreground = _theme.TextPrimary,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                TextAlignment = TextAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            folderStack.Children.Add(_previewFolderName);
+
+            _previewMeta = new TextBlock
+            {
+                Foreground = _theme.TextSecondary,
+                FontSize = 10.5,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 0)
+            };
+            folderStack.Children.Add(_previewMeta);
+
+            previewCenter.Children.Add(folderStack);
+            leftDock.Children.Add(previewCenter);
+            leftCard.Child = leftDock;
+            Grid.SetColumn(leftCard, 0);
+            cols.Children.Add(leftCard);
+
+            // RIGHT PANE: Compact Color Controls (Fixed height — 9-level Glass slider always visible!)
+            var right = new StackPanel();
+
+            // 2D Saturation / Brightness Square
+            var svHost = new Grid { Height = 136, Margin = new Thickness(0, 0, 0, 9) };
             var svBorder = new Border
             {
                 CornerRadius = new CornerRadius(8),
-                BorderBrush = _borderBrush,
+                BorderBrush = _theme.BorderSubtle,
                 BorderThickness = new Thickness(1)
             };
             _svCanvas = new Canvas { Background = Brushes.Transparent, Cursor = Cursors.Cross };
             _svHueRect = new Rectangle();
-            var satRect = new Rectangle { Fill = new LinearGradientBrush(Colors.White, Color.FromArgb(0, 255, 255, 255), new Point(0, 0.5), new Point(1, 0.5)) };
-            var valRect = new Rectangle { Fill = new LinearGradientBrush(Color.FromArgb(0, 0, 0, 0), Colors.Black, new Point(0.5, 0), new Point(0.5, 1)) };
+            var satRect = new Rectangle { Fill = ColorMath.Frozen(new LinearGradientBrush(Colors.White, Color.FromArgb(0, 255, 255, 255), new Point(0, 0.5), new Point(1, 0.5))) };
+            var valRect = new Rectangle { Fill = ColorMath.Frozen(new LinearGradientBrush(Color.FromArgb(0, 0, 0, 0), Colors.Black, new Point(0.5, 0), new Point(0.5, 1))) };
             _svCanvas.Children.Add(_svHueRect);
             _svCanvas.Children.Add(satRect);
             _svCanvas.Children.Add(valRect);
             svBorder.Child = _svCanvas;
             svHost.Children.Add(svBorder);
 
-            var svThumbOverlay = new Canvas { Background = Brushes.Transparent, IsHitTestVisible = false };
+            var svOverlay = new Canvas { Background = Brushes.Transparent, IsHitTestVisible = false };
             _svThumb = new Ellipse
             {
                 Width = 15,
@@ -911,10 +1549,10 @@ namespace FluentColorFlyoutApp
                 Stroke = Brushes.White,
                 StrokeThickness = 2.5,
                 IsHitTestVisible = false,
-                Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Opacity = 0.7, Color = Colors.Black }
+                Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Opacity = 0.65, Color = Colors.Black }
             };
-            svThumbOverlay.Children.Add(_svThumb);
-            svHost.Children.Add(svThumbOverlay);
+            svOverlay.Children.Add(_svThumb);
+            svHost.Children.Add(svOverlay);
 
             _svCanvas.SizeChanged += (s, e) =>
             {
@@ -927,16 +1565,17 @@ namespace FluentColorFlyoutApp
             _svCanvas.MouseLeftButtonDown += (s, e) => { _draggingSv = true; _svCanvas.CaptureMouse(); UpdateSv(e.GetPosition(_svCanvas)); };
             _svCanvas.MouseMove += (s, e) => { if (_draggingSv) UpdateSv(e.GetPosition(_svCanvas)); };
             _svCanvas.MouseLeftButtonUp += (s, e) => { _draggingSv = false; _svCanvas.ReleaseMouseCapture(); };
-            stack.Children.Add(svHost);
+            _svCanvas.LostMouseCapture += (s, e) => { _draggingSv = false; };
+            right.Children.Add(svHost);
 
-            // 3. Rounded Rainbow Hue Bar
-            var hueWrap = new Grid { Height = 20, Margin = new Thickness(0, 0, 0, 11) };
+            // Rainbow Hue Slider
+            var hueWrap = new Grid { Height = 20, Margin = new Thickness(0, 0, 0, 9) };
             hueWrap.Children.Add(new Border
             {
-                Height = 12,
-                CornerRadius = new CornerRadius(6),
+                Height = 11,
+                CornerRadius = new CornerRadius(5.5),
                 VerticalAlignment = VerticalAlignment.Center,
-                Background = new LinearGradientBrush(new GradientStopCollection
+                Background = ColorMath.Frozen(new LinearGradientBrush(new GradientStopCollection
                 {
                     new GradientStop(Color.FromRgb(255, 0, 0),   0.000),
                     new GradientStop(Color.FromRgb(255, 255, 0), 0.167),
@@ -945,7 +1584,7 @@ namespace FluentColorFlyoutApp
                     new GradientStop(Color.FromRgb(0, 0, 255),   0.667),
                     new GradientStop(Color.FromRgb(255, 0, 255), 0.833),
                     new GradientStop(Color.FromRgb(255, 0, 0),   1.000),
-                }, new Point(0, 0.5), new Point(1, 0.5))
+                }, new Point(0, 0.5), new Point(1, 0.5)))
             });
             _hueCanvas = new Canvas { Background = Brushes.Transparent, Cursor = Cursors.Hand };
             _hueThumb = new Ellipse
@@ -955,38 +1594,36 @@ namespace FluentColorFlyoutApp
                 Stroke = Brushes.White,
                 StrokeThickness = 2.5,
                 IsHitTestVisible = false,
-                Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Opacity = 0.7, Color = Colors.Black }
+                Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Opacity = 0.65, Color = Colors.Black }
             };
             _hueCanvas.Children.Add(_hueThumb);
             _hueCanvas.SizeChanged += (s, e) => PositionThumbs();
             _hueCanvas.MouseLeftButtonDown += (s, e) => { _draggingHue = true; _hueCanvas.CaptureMouse(); UpdateHue(e.GetPosition(_hueCanvas)); };
             _hueCanvas.MouseMove += (s, e) => { if (_draggingHue) UpdateHue(e.GetPosition(_hueCanvas)); };
             _hueCanvas.MouseLeftButtonUp += (s, e) => { _draggingHue = false; _hueCanvas.ReleaseMouseCapture(); };
+            _hueCanvas.LostMouseCapture += (s, e) => { _draggingHue = false; };
             hueWrap.Children.Add(_hueCanvas);
-            stack.Children.Add(hueWrap);
+            right.Children.Add(hueWrap);
 
-            // 4. Format + Hex/RGB Input + Swatch Row
-            var inGrid = new Grid { Margin = new Thickness(0, 0, 0, 12) };
-            inGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
-            inGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(7) });
-            inGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            inGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(7) });
-            inGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            // Hex / RGB Format Toggle + Code Input
+            var codeRow = new Grid { Margin = new Thickness(0, 0, 0, 9) };
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            _formatBtn = MakeCompactButton("Hex \u21C5", false, () =>
+            _formatBtn = MakeWinUIButton("Hex \u21C5", false, () =>
             {
                 _rgbMode = !_rgbMode;
                 _formatBtn.Content = _rgbMode ? "RGB \u21C5" : "Hex \u21C5";
                 UpdateCodeInputText();
-            });
-            _formatBtn.Height = 30;
+            }, 30, 12);
             Grid.SetColumn(_formatBtn, 0);
-            inGrid.Children.Add(_formatBtn);
+            codeRow.Children.Add(_formatBtn);
 
-            var codeBoxWrap = new Border
+            var codeWrap = new Border
             {
-                Background = _surfaceBg,
-                BorderBrush = _borderBrush,
+                Background = _theme.ControlBg,
+                BorderBrush = _theme.BorderSubtle,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
                 Height = 30
@@ -995,81 +1632,46 @@ namespace FluentColorFlyoutApp
             {
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                Foreground = _textPrimary,
-                CaretBrush = _accentBrush,
-                FontSize = 12.5,
+                Foreground = _theme.TextPrimary,
+                CaretBrush = _theme.AccentBrush,
+                FontSize = 12,
                 FontFamily = new FontFamily("Cascadia Mono, Consolas, Segoe UI"),
                 VerticalContentAlignment = VerticalAlignment.Center,
                 Padding = new Thickness(8, 0, 8, 0)
             };
             _codeInput.TextChanged += OnCodeChanged;
-            codeBoxWrap.Child = _codeInput;
-            Grid.SetColumn(codeBoxWrap, 2);
-            inGrid.Children.Add(codeBoxWrap);
+            _codeInput.LostFocus += (s, e) => UpdateCodeInputText();
+            codeWrap.Child = _codeInput;
+            Grid.SetColumn(codeWrap, 2);
+            codeRow.Children.Add(codeWrap);
+            right.Children.Add(codeRow);
 
-            _swatchPreview = new Border
+            // 9-Level Clear -> Frosted Glass Slider Card (Always visible; grayed out in Solid mode!)
+            var glassCard = new Border
             {
-                Height = 30,
-                CornerRadius = new CornerRadius(6),
-                BorderBrush = _borderBrush,
-                BorderThickness = new Thickness(1)
-            };
-            Grid.SetColumn(_swatchPreview, 4);
-            inGrid.Children.Add(_swatchPreview);
-            stack.Children.Add(inGrid);
-
-            // 5. Glass / Translucent Toggle Row + Expandable Transparency & Blur Sliders
-            var glassRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-            _glassSwitch = MakeWin11ToggleSwitch(_glassEnabled, val =>
-            {
-                _glassEnabled = val;
-                if (_glassSlidersCard != null)
-                {
-                    _glassSlidersCard.Visibility = val ? Visibility.Visible : Visibility.Collapsed;
-                    Dispatcher.BeginInvoke(new Action(ClampToWorkArea), System.Windows.Threading.DispatcherPriority.Loaded);
-                }
-                UpdateMiniFolderColors();
-            });
-            DockPanel.SetDock(_glassSwitch, Dock.Right);
-            glassRow.Children.Add(_glassSwitch);
-            glassRow.Children.Add(new TextBlock
-            {
-                Text = "Glass / Translucent",
-                Foreground = _textPrimary,
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
-            });
-            stack.Children.Add(glassRow);
-
-            // Single Glass Slider Card (0% = Clear tinted glass -> 100% = Proper frosted glass)
-            _glassSlidersCard = new Border
-            {
-                Background = _surfaceBg,
-                BorderBrush = _borderBrush,
+                Background = _theme.CardBg,
+                BorderBrush = _theme.BorderSubtle,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(10, 8, 10, 7),
-                Margin = new Thickness(0, 0, 0, 10),
-                Visibility = _glassEnabled ? Visibility.Visible : Visibility.Collapsed
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 7, 10, 6),
+                Margin = new Thickness(0, 0, 0, 9),
+                Child = MakeGlassSliderRow("Clear  \u2192  Frosted", _glassFrost, _glassEnabled, out _setSliderEnabled, v =>
+                {
+                    _glassFrost = v;
+                    UpdateBigFolderVisuals();
+                })
             };
-            var slidersStack = new StackPanel();
-            slidersStack.Children.Add(MakeFluentSliderRow("Clear  \u2192  Frosted", _glassFrost, out _frostPctLabel, v =>
-            {
-                _glassFrost = v;
-                UpdateMiniFolderColors();
-            }, new Thickness(0)));
-            _glassSlidersCard.Child = slidersStack;
-            stack.Children.Add(_glassSlidersCard);
+            right.Children.Add(glassCard);
 
-            // 6. Recent Colors (Strictly 4 swatches + Save)
-            var recHdr = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+            // Recent Colors (Strictly 4 swatches + Save)
+            var recStack = new StackPanel();
+            var recHdr = new DockPanel { Margin = new Thickness(0, 0, 0, 5) };
             var saveBtn = new Button
             {
                 Content = "+ Save",
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                Foreground = _accentBrush,
+                Foreground = _theme.AccentBrush,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
                 Cursor = Cursors.Hand
@@ -1097,23 +1699,23 @@ namespace FluentColorFlyoutApp
             recHdr.Children.Add(new TextBlock
             {
                 Text = "Recent colors",
-                Foreground = _textSecondary,
+                Foreground = _theme.TextSecondary,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center
             });
-            stack.Children.Add(recHdr);
+            recStack.Children.Add(recHdr);
 
-            _recentPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
+            _recentPanel = new StackPanel { Orientation = Orientation.Horizontal };
             RebuildRecentSwatches();
-            stack.Children.Add(_recentPanel);
+            recStack.Children.Add(_recentPanel);
+            right.Children.Add(recStack);
 
-            // 7. Primary Apply Button (stays open so you can keep tweaking; auto-closes after 30s idle)
-            _applyBtn = MakeCompactButton("Apply color", true, ApplyColorStayOpen);
-            _applyBtn.Height = 34;
-            stack.Children.Add(_applyBtn);
+            Grid.SetColumn(right, 2);
+            cols.Children.Add(right);
 
-            root.Child = stack;
+            outer.Children.Add(cols);
+            root.Child = outer;
             Content = root;
         }
 
@@ -1125,6 +1727,8 @@ namespace FluentColorFlyoutApp
                 _optionsPopup.IsOpen = false;
                 return;
             }
+            if ((DateTime.UtcNow - _optionsPopupClosedAt).TotalMilliseconds < 220)
+                return;
             RebuildOptionsMenu();
             _optionsPopup.IsOpen = true;
         }
@@ -1135,16 +1739,27 @@ namespace FluentColorFlyoutApp
 
             AddMenuToggle("Dynamic thumbnail", _dynamicEnabled, () =>
             {
-                _dynamicEnabled = !_dynamicEnabled;
-                UpdateMiniFolderColors();
+                SetDynamicEnabled(!_dynamicEnabled);
                 _optionsPopup.IsOpen = false;
             });
             AddMenuToggle("Background watcher", NativeWin11.IsWatcherRunning(), () =>
             {
                 bool running = NativeWin11.IsWatcherRunning();
                 string wPy = System.IO.Path.Combine(_rootDir, "engine", "watcher.py");
-                if (running) RunBackgroundPython(_pythonExe, Quote(wPy) + " --stop");
-                else { try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); } catch { } }
+                if (running)
+                {
+                    RunBackgroundPython(_pythonExe, Quote(wPy) + " --stop");
+                }
+                else
+                {
+                    if (_isStorePackage)
+                        UnpackagedLauncher.Run(_pythonwExe, Quote(wPy), _rootDir, true, false, 5000);
+                    else
+                    {
+                        try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); }
+                        catch { }
+                    }
+                }
                 _optionsPopup.IsOpen = false;
             });
             if (!_isStorePackage)
@@ -1157,7 +1772,8 @@ namespace FluentColorFlyoutApp
                     if (!on && !NativeWin11.IsWatcherRunning())
                     {
                         string wPy = System.IO.Path.Combine(_rootDir, "engine", "watcher.py");
-                        try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); } catch { }
+                        try { Process.Start(new ProcessStartInfo(_pythonwExe, Quote(wPy)) { WorkingDirectory = _rootDir, UseShellExecute = false, CreateNoWindow = true }); }
+                        catch { }
                     }
                     _optionsPopup.IsOpen = false;
                 });
@@ -1210,8 +1826,7 @@ namespace FluentColorFlyoutApp
 
         private void AddMenuToggle(string label, bool isChecked, Action onClick)
         {
-            var row = MakeMenuRow((isChecked ? "\u2713" : ""), label, onClick);
-            _optionsMenuStack.Children.Add(row);
+            _optionsMenuStack.Children.Add(MakeMenuRow(isChecked ? "\u2713" : "", label, onClick));
         }
 
         private void AddMenuAction(string label, Action onClick)
@@ -1224,7 +1839,7 @@ namespace FluentColorFlyoutApp
             _optionsMenuStack.Children.Add(new Border
             {
                 Height = 1,
-                Background = _borderBrush,
+                Background = _theme.BorderSubtle,
                 Margin = new Thickness(8, 4, 8, 4)
             });
         }
@@ -1245,7 +1860,7 @@ namespace FluentColorFlyoutApp
             var p = new TextBlock
             {
                 Text = prefix,
-                Foreground = _accentBrush,
+                Foreground = _theme.AccentBrush,
                 FontSize = 12,
                 FontWeight = FontWeights.Bold,
                 VerticalAlignment = VerticalAlignment.Center
@@ -1253,7 +1868,7 @@ namespace FluentColorFlyoutApp
             var t = new TextBlock
             {
                 Text = label,
-                Foreground = _textPrimary,
+                Foreground = _theme.TextPrimary,
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -1263,115 +1878,13 @@ namespace FluentColorFlyoutApp
             g.Children.Add(t);
             b.Child = g;
 
-            b.MouseEnter += (s, e) => b.Background = _hoverBg;
+            b.MouseEnter += (s, e) => b.Background = _theme.ControlHoverBg;
             b.MouseLeave += (s, e) => b.Background = Brushes.Transparent;
             b.MouseLeftButtonUp += (s, e) => onClick();
             return b;
         }
 
-        // --- Live Mini Fluent Folder Preview ---
-        private Canvas BuildMiniFolderPreview(double w, double h)
-        {
-            var c = new Canvas { Width = w, Height = h };
-            double sx = w / 100.0, sy = h / 79.0;
-            _prevBack = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M 6,0 L 34,0 C 39,0 41,10 47,10 L 94,10 C 97.5,10 100,12.5 100,16 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,6 C 0,2.5 2.5,0 6,0 Z"),
-                RenderTransform = new ScaleTransform(sx, sy)
-            };
-            _prevInner = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M 7,14 L 93,14 C 95.5,14 97,15.5 97,18 L 97,72 L 3,72 L 3,18 C 3,15.5 4.5,14 7,14 Z"),
-                RenderTransform = new ScaleTransform(sx, sy)
-            };
-            _prevDoc = new Border
-            {
-                Width = 34 * sx,
-                Height = 32 * sy,
-                Background = Brushes.White,
-                CornerRadius = new CornerRadius(1.5)
-            };
-            Canvas.SetLeft(_prevDoc, 33 * sx);
-            Canvas.SetTop(_prevDoc, 18 * sy);
-
-            _prevFrontClosed = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M 6,18 L 36,18 C 41,18 43,12 48,12 L 94,12 C 97.5,12 100,14.5 100,18 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,24 C 0,20.5 2.5,18 6,18 Z"),
-                RenderTransform = new ScaleTransform(sx, sy)
-            };
-            _prevFrontOpen = new System.Windows.Shapes.Path
-            {
-                Data = Geometry.Parse("M 6,47 L 36,47 C 41,47 43,42 48,42 L 94,42 C 97.5,42 100,44.5 100,48 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,53 C 0,49.5 2.5,47 6,47 Z"),
-                RenderTransform = new ScaleTransform(sx, sy)
-            };
-            c.Children.Add(_prevBack);
-            c.Children.Add(_prevInner);
-            c.Children.Add(_prevDoc);
-            c.Children.Add(_prevFrontClosed);
-            c.Children.Add(_prevFrontOpen);
-            return c;
-        }
-
-        private void UpdateMiniFolderColors()
-        {
-            Color mid = CurrentColor();
-            double h, s, v;
-            ColorMath.RgbToHsv(mid.R, mid.G, mid.B, out h, out s, out v);
-            Color backC = ColorMath.HsvToColor(h, Math.Min(1.0, s * 1.1), Math.Max(0.06, v * 0.80));
-            Color innerC = ColorMath.HsvToColor(h, s * 0.40, Math.Min(1.0, Math.Max(0.55, v * 0.50 + 0.50)));
-            Color fTop = ColorMath.HsvToColor(h, s * 0.88, Math.Min(1.0, v * 1.10 + 0.04));
-            Color fBot = ColorMath.HsvToColor(h, Math.Min(1.0, s * 1.08), Math.Max(0.08, v * 0.86));
-
-            if (_glassEnabled)
-            {
-                double ff = _glassFrost / 100.0; // 0.0 = clear tinted glass, 1.0 = proper frosted glass
-                byte aBack = (byte)Math.Max(50, Math.Min(235, (int)Math.Round((0.24 + 0.58 * ff) * 255.0)));
-                byte aTop = (byte)Math.Max(48, Math.Min(230, (int)Math.Round((0.20 + 0.62 * ff) * 255.0)));
-                byte aBot = (byte)Math.Max(68, Math.Min(242, (int)Math.Round((0.28 + 0.60 * ff) * 255.0)));
-                double frost = 0.04 + 0.44 * ff;
-                Func<Color, Color> lift = c => Color.FromRgb(
-                    (byte)(c.R * (1.0 - frost) + 255.0 * frost),
-                    (byte)(c.G * (1.0 - frost) + 255.0 * frost),
-                    (byte)(c.B * (1.0 - frost) + 255.0 * frost));
-
-                Color bLift = lift(backC), tLift = lift(fTop), btLift = lift(fBot);
-                _prevBack.Fill = new SolidColorBrush(Color.FromArgb(aBack, bLift.R, bLift.G, bLift.B));
-                _prevBack.Stroke = new SolidColorBrush(Color.FromArgb(185, 255, 255, 255));
-                _prevBack.StrokeThickness = 1.6;
-                _prevInner.Fill = new SolidColorBrush(Color.FromArgb((byte)(35 + 60 * ff), 255, 255, 255));
-                var fgGlass = new LinearGradientBrush(
-                    Color.FromArgb(aTop, tLift.R, tLift.G, tLift.B),
-                    Color.FromArgb(aBot, btLift.R, btLift.G, btLift.B),
-                    90);
-                var rim = new SolidColorBrush(Color.FromArgb(220, 255, 255, 255));
-                _prevFrontClosed.Fill = fgGlass;
-                _prevFrontClosed.Stroke = rim;
-                _prevFrontClosed.StrokeThickness = 2.0;
-                _prevFrontOpen.Fill = fgGlass;
-                _prevFrontOpen.Stroke = rim;
-                _prevFrontOpen.StrokeThickness = 2.0;
-            }
-            else
-            {
-                _prevBack.Fill = new SolidColorBrush(backC);
-                _prevBack.Stroke = null;
-                _prevInner.Fill = new SolidColorBrush(innerC);
-                var fg = new LinearGradientBrush(fTop, fBot, 90);
-                _prevFrontClosed.Fill = fg;
-                _prevFrontClosed.Stroke = null;
-                _prevFrontOpen.Fill = fg;
-                _prevFrontOpen.Stroke = null;
-            }
-
-            Visibility ov = _dynamicEnabled ? Visibility.Visible : Visibility.Collapsed;
-            Visibility cv = _dynamicEnabled ? Visibility.Collapsed : Visibility.Visible;
-            _prevInner.Visibility = ov;
-            _prevDoc.Visibility = ov;
-            _prevFrontOpen.Visibility = ov;
-            _prevFrontClosed.Visibility = cv;
-        }
-
-        // --- Color Updates ---
+        // --- Color & Hero Folder Updates ---
         private Color CurrentColor() { return ColorMath.HsvToColor(_hue, _sat, _val); }
 
         private void UpdateSv(Point pt)
@@ -1383,40 +1896,54 @@ namespace FluentColorFlyoutApp
 
         private void UpdateHue(Point pt)
         {
-            _hue = Math.Max(0.0, Math.Min(0.9999, pt.X / Math.Max(1.0, _hueCanvas.ActualWidth)));
+            double half = _hueThumb.Width / 2.0;
+            double usable = Math.Max(1.0, _hueCanvas.ActualWidth - _hueThumb.Width);
+            _hue = Math.Max(0.0, Math.Min(0.9999, (pt.X - half) / usable));
             UpdateColorVisuals();
         }
 
         private void PositionThumbs()
         {
-            if (_svCanvas.ActualWidth > 0 && _svCanvas.ActualHeight > 0)
+            if (_svCanvas != null && _svCanvas.ActualWidth > 0 && _svCanvas.ActualHeight > 0)
             {
                 Canvas.SetLeft(_svThumb, _sat * _svCanvas.ActualWidth - _svThumb.Width / 2.0);
                 Canvas.SetTop(_svThumb, (1.0 - _val) * _svCanvas.ActualHeight - _svThumb.Height / 2.0);
             }
-            if (_hueCanvas.ActualWidth > 0 && _hueCanvas.ActualHeight > 0)
+            if (_hueCanvas != null && _hueCanvas.ActualWidth > 0 && _hueCanvas.ActualHeight > 0)
             {
                 Canvas.SetLeft(_hueThumb, _hue * (_hueCanvas.ActualWidth - _hueThumb.Width));
                 Canvas.SetTop(_hueThumb, (_hueCanvas.ActualHeight - _hueThumb.Height) / 2.0);
             }
         }
 
-        private void UpdateColorVisuals()
+        private void UpdateBigFolderVisuals()
+        {
+            Color cur = CurrentColor();
+            if (_bigFolder != null)
+                _bigFolder.Update(cur, _glassEnabled, _glassFrost, _dynamicEnabled);
+            if (_previewMeta != null)
+            {
+                _previewMeta.Text = _glassEnabled
+                    ? string.Format("{0} ({1}%)", FrostDescriptor(_glassFrost), _glassFrost)
+                    : ("Solid  \u2022  " + ColorMath.ToHex(cur));
+            }
+        }
+
+        private void UpdateColorVisuals(bool skipCodeInput = false)
         {
             Color pure = ColorMath.HsvToColor(_hue, 1.0, 1.0);
             Color cur = CurrentColor();
-            _svHueRect.Fill = new SolidColorBrush(pure);
-            _hueThumb.Fill = new SolidColorBrush(pure);
-            _svThumb.Fill = new SolidColorBrush(cur);
-            _swatchPreview.Background = new SolidColorBrush(cur);
+            _svHueRect.Fill = ColorMath.FrozenSolid(pure);
+            _hueThumb.Fill = ColorMath.FrozenSolid(pure);
+            _svThumb.Fill = ColorMath.FrozenSolid(cur);
             PositionThumbs();
-            UpdateCodeInputText();
-            UpdateMiniFolderColors();
+            if (!skipCodeInput) UpdateCodeInputText();
+            UpdateBigFolderVisuals();
         }
 
         private void UpdateCodeInputText()
         {
-            if (_updatingInputs) return;
+            if (_codeInput == null || _updatingInputs) return;
             _updatingInputs = true;
             try
             {
@@ -1431,20 +1958,9 @@ namespace FluentColorFlyoutApp
             if (_updatingInputs) return;
             string txt = _codeInput.Text.Trim();
             Color parsed;
-            bool ok = false;
-            if (!_rgbMode && ColorMath.TryParseHex(txt, out parsed)) ok = true;
-            else if (_rgbMode)
-            {
-                var p = txt.Split(',');
-                byte r, g, b;
-                if (p.Length == 3 && byte.TryParse(p[0].Trim(), out r) && byte.TryParse(p[1].Trim(), out g) && byte.TryParse(p[2].Trim(), out b))
-                {
-                    parsed = Color.FromRgb(r, g, b);
-                    ok = true;
-                }
-                else parsed = Colors.Blue;
-            }
-            else parsed = Colors.Blue;
+            bool ok = _rgbMode
+                ? ColorMath.TryParseRgb(txt, out parsed)
+                : ColorMath.TryParseHex(txt, out parsed);
 
             if (ok)
             {
@@ -1452,22 +1968,18 @@ namespace FluentColorFlyoutApp
                 try
                 {
                     ColorMath.RgbToHsv(parsed.R, parsed.G, parsed.B, out _hue, out _sat, out _val);
-                    Color pure = ColorMath.HsvToColor(_hue, 1.0, 1.0);
-                    _svHueRect.Fill = new SolidColorBrush(pure);
-                    _hueThumb.Fill = new SolidColorBrush(pure);
-                    _svThumb.Fill = new SolidColorBrush(parsed);
-                    _swatchPreview.Background = new SolidColorBrush(parsed);
-                    PositionThumbs();
-                    UpdateMiniFolderColors();
+                    UpdateColorVisuals(skipCodeInput: true);
                 }
                 finally { _updatingInputs = false; }
             }
         }
 
-        // --- Recent Colors (Strictly 4) ---
+        // --- Recent Colors (Strictly 4 Swatches) ---
         private void RebuildRecentSwatches()
         {
+            if (_recentPanel == null) return;
             _recentPanel.Children.Clear();
+            const double size = 24.0;
             foreach (string hex in _recentColors.Take(4))
             {
                 Color c;
@@ -1477,35 +1989,31 @@ namespace FluentColorFlyoutApp
                 _recentGlass.TryGetValue(hCopy, out recIsGlass);
                 var outer = new Border
                 {
-                    Width = 34,
-                    Height = 34,
-                    CornerRadius = new CornerRadius(17),
+                    Width = size + 6,
+                    Height = size + 6,
+                    CornerRadius = new CornerRadius((size + 6) / 2.0),
                     BorderBrush = Brushes.Transparent,
                     BorderThickness = new Thickness(1.5),
-                    Margin = new Thickness(0, 0, 10, 0),
+                    Margin = new Thickness(0, 0, 8, 0),
                     Cursor = Cursors.Hand,
                     ToolTip = recIsGlass ? (hCopy + " (Glass)") : hCopy,
                     Child = new Ellipse
                     {
-                        Width = 28,
-                        Height = 28,
-                        Fill = new SolidColorBrush(recIsGlass ? Color.FromArgb(0xB8, c.R, c.G, c.B) : c),
-                        Stroke = new SolidColorBrush(recIsGlass ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(45, 255, 255, 255)),
-                        StrokeThickness = recIsGlass ? 1.4 : 1
+                        Width = size,
+                        Height = size,
+                        Fill = ColorMath.FrozenSolid(recIsGlass ? Color.FromArgb(0xB8, c.R, c.G, c.B) : c),
+                        Stroke = ColorMath.FrozenSolid(recIsGlass ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(45, 255, 255, 255)),
+                        StrokeThickness = recIsGlass ? 1.5 : 1
                     }
                 };
-                outer.MouseEnter += (s, e) => outer.BorderBrush = _accentBrush;
+                outer.MouseEnter += (s, e) => outer.BorderBrush = _theme.AccentBrush;
                 outer.MouseLeave += (s, e) => outer.BorderBrush = Brushes.Transparent;
                 outer.MouseLeftButtonUp += (s, e) =>
                 {
                     ColorMath.RgbToHsv(c.R, c.G, c.B, out _hue, out _sat, out _val);
                     bool savedGlass;
                     if (_recentGlass.TryGetValue(hCopy, out savedGlass))
-                    {
-                        _glassEnabled = savedGlass;
-                        if (_glassSwitch != null) _glassSwitch.IsChecked = _glassEnabled;
-                        if (_glassSlidersCard != null) _glassSlidersCard.Visibility = _glassEnabled ? Visibility.Visible : Visibility.Collapsed;
-                    }
+                        SetGlassEnabled(savedGlass);
                     UpdateColorVisuals();
                 };
                 _recentPanel.Children.Add(outer);
@@ -1524,6 +2032,7 @@ namespace FluentColorFlyoutApp
 
         private void SaveRecentColorsToConfig()
         {
+            if (_recentColors.Count == 0) return;
             string hx = _recentColors[0];
             bool gls = _glassEnabled;
             int fr = _glassFrost;
@@ -1533,8 +2042,8 @@ namespace FluentColorFlyoutApp
                     JsonEsc(hx), gls ? "true" : "false", 100 - fr, fr);
                 if (!SendWorkerCommand(req))
                 {
-                    string eng = System.IO.Path.Combine(_rootDir, "engine");
-                    string py = "import sys; sys.path.insert(0, r'" + eng + "'); from state import add_recent_color; from palette import get_color; from generate_icons import ensure_color_assets; add_recent_color('" + hx + "', 4, glass=" + (gls ? "True" : "False") + "); ensure_color_assets(get_color('" + hx + "'), glass=" + (gls ? "True" : "False") + ", glass_blur=" + fr + ", need_open_layers=False)";
+                    string engEsc = PySingleQuoteEsc(System.IO.Path.Combine(_rootDir, "engine"));
+                    string py = "import sys; sys.path.insert(0, '" + engEsc + "'); from state import add_recent_color; from palette import get_color; from generate_icons import ensure_color_assets; add_recent_color('" + hx + "', 4, glass=" + (gls ? "True" : "False") + "); ensure_color_assets(get_color('" + hx + "'), glass=" + (gls ? "True" : "False") + ", glass_blur=" + fr + ", need_open_layers=False)";
                     RunBackgroundPython(_pythonExe, "-c " + Quote(py));
                 }
             });
@@ -1551,18 +2060,24 @@ namespace FluentColorFlyoutApp
 
             if (_targetFolders.Count == 0)
             {
-                using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
+                _inModalDialog = true;
+                try
                 {
-                    dlg.Description = "Choose a folder to apply this color to (or right-click any folder in File Explorer)";
-                    if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && Directory.Exists(dlg.SelectedPath))
+                    using (var dlg = new System.Windows.Forms.FolderBrowserDialog())
                     {
-                        _targetFolders.Add(System.IO.Path.GetFullPath(dlg.SelectedPath));
-                        string nm = System.IO.Path.GetFileName(_targetFolders[0]);
-                        _folderTitle.Text = string.IsNullOrEmpty(nm) ? _targetFolders[0] : nm;
-                        RunActionStayOpen("apply", hex, "\u2713 Applied");
-                        return;
+                        dlg.Description = "Choose a folder to apply this color to (or right-click any folder in File Explorer)";
+                        if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK && Directory.Exists(dlg.SelectedPath))
+                        {
+                            _targetFolders.Add(System.IO.Path.GetFullPath(dlg.SelectedPath));
+                            string disp = GetFolderDisplayName();
+                            _folderTitle.Text = disp;
+                            if (_previewFolderName != null) _previewFolderName.Text = disp;
+                            RunActionStayOpen("apply", hex, "\u2713 Applied");
+                            return;
+                        }
                     }
                 }
+                finally { _inModalDialog = false; }
                 SaveRecentColorsToConfig();
                 FlashApplyFeedback("\u2713 Saved");
                 return;
@@ -1575,6 +2090,7 @@ namespace FluentColorFlyoutApp
         {
             _applyBtn.Content = text;
             _applyBtn.IsEnabled = true;
+            if (IsActive && Keyboard.FocusedElement == null) Focus();
             if (_appliedFeedbackTimer == null)
             {
                 _appliedFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1100) };
@@ -1606,7 +2122,6 @@ namespace FluentColorFlyoutApp
             {
                 try
                 {
-                    // Fast path: use warm persistent stdio worker (~90-140 ms!)
                     string foldersJson = "[" + string.Join(",", targets.Select(JsonEsc)) + "]";
                     string req;
                     if (verb == "apply")
@@ -1623,7 +2138,6 @@ namespace FluentColorFlyoutApp
                     bool ok = SendWorkerCommand(req);
                     if (!ok)
                     {
-                        // Fallback to a single batched CLI process if warm worker isn't ready yet
                         var args = new List<string> { Quote(cliPy) };
                         if (verb == "apply")
                         {
@@ -1700,7 +2214,7 @@ namespace FluentColorFlyoutApp
             });
         }
 
-        // --- Lightweight Order-Independent JSON Parser (Zero External Dependencies) ---
+        // --- Lightweight Order-Independent JSON Parser ---
         private sealed class MiniJson
         {
             private readonly string _s;
@@ -1736,7 +2250,7 @@ namespace FluentColorFlyoutApp
             private Dictionary<string, object> ReadObject()
             {
                 var d = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-                _i++; // '{'
+                _i++;
                 SkipWs();
                 if (_i < _s.Length && _s[_i] == '}') { _i++; return d; }
                 while (_i < _s.Length)
@@ -1758,7 +2272,7 @@ namespace FluentColorFlyoutApp
             private List<object> ReadArray()
             {
                 var list = new List<object>();
-                _i++; // '['
+                _i++;
                 SkipWs();
                 if (_i < _s.Length && _s[_i] == ']') { _i++; return list; }
                 while (_i < _s.Length)
@@ -1849,7 +2363,6 @@ namespace FluentColorFlyoutApp
                     }
                 }
 
-                // Pre-load current folder's color (BOTH custom AND preset!), dynamic, glass & frost level
                 object foldersObj;
                 if (_targetFolders.Count > 0 && root.TryGetValue("folders", out foldersObj) && foldersObj is Dictionary<string, object>)
                 {
@@ -1923,27 +2436,26 @@ namespace FluentColorFlyoutApp
             catch { return false; }
         }
 
-        private Button MakeCompactButton(string text, bool primary, Action onClick)
+        // --- WinUI 3 Controls ---
+        private Button MakeWinUIButton(string text, bool primary, Action onClick, double height = 32, double fontSize = 12.5, double radius = 6)
         {
-            var bgNormal = primary ? _accentBrush : _surfaceBg;
-            var bgHover = primary
-                ? new SolidColorBrush(Color.FromArgb(0xDC, _accent.R, _accent.G, _accent.B))
-                : new SolidColorBrush(_darkMode ? Color.FromArgb(0x98, 0x3C, 0x3C, 0x3C) : Color.FromArgb(0xEE, 0xF0, 0xF0, 0xF0));
-
+            var bgNormal = primary ? _theme.AccentBrush : _theme.ControlBg;
+            var bgHover = primary ? _theme.AccentHoverBrush : _theme.ControlHoverBg;
             var btn = new Button
             {
                 Content = text,
                 Background = bgNormal,
-                Foreground = primary ? _accentTextBrush : _textPrimary,
-                BorderBrush = _borderBrush,
+                Foreground = primary ? _theme.AccentTextBrush : _theme.TextPrimary,
+                BorderBrush = _theme.BorderSubtle,
                 BorderThickness = new Thickness(primary ? 0 : 1),
-                FontSize = 12.5,
+                Height = height,
+                FontSize = fontSize,
                 FontWeight = FontWeights.SemiBold,
                 Cursor = Cursors.Hand
             };
             var tpl = new ControlTemplate(typeof(Button));
             var border = new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
             border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
             border.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
@@ -1960,95 +2472,90 @@ namespace FluentColorFlyoutApp
             return btn;
         }
 
-        private CheckBox MakeWin11ToggleSwitch(bool initial, Action<bool> onChanged)
+        private Border MakeSegmentedPill(string leftText, string rightText, bool initialRight, out Action<bool> setRight, Action<bool> onChanged)
         {
-            var cb = new CheckBox { IsChecked = initial, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
-            var tpl = new ControlTemplate(typeof(CheckBox));
-
-            var track = new FrameworkElementFactory(typeof(Border), "Track");
-            track.SetValue(Border.WidthProperty, 36.0);
-            track.SetValue(Border.HeightProperty, 18.0);
-            track.SetValue(Border.CornerRadiusProperty, new CornerRadius(9));
-            track.SetValue(Border.BackgroundProperty, Brushes.Transparent);
-            track.SetValue(Border.BorderBrushProperty, _textSecondary);
-            track.SetValue(Border.BorderThicknessProperty, new Thickness(1.2));
-
-            var knob = new FrameworkElementFactory(typeof(Ellipse), "Knob");
-            knob.SetValue(Ellipse.WidthProperty, 10.0);
-            knob.SetValue(Ellipse.HeightProperty, 10.0);
-            knob.SetValue(Ellipse.FillProperty, _textSecondary);
-            knob.SetValue(Ellipse.HorizontalAlignmentProperty, HorizontalAlignment.Left);
-            knob.SetValue(Ellipse.VerticalAlignmentProperty, VerticalAlignment.Center);
-            knob.SetValue(Ellipse.MarginProperty, new Thickness(3, 0, 0, 0));
-
-            track.AppendChild(knob);
-            tpl.VisualTree = track;
-
-            var trig = new Trigger { Property = ToggleButton.IsCheckedProperty, Value = true };
-            trig.Setters.Add(new Setter(Border.BackgroundProperty, _accentBrush, "Track"));
-            trig.Setters.Add(new Setter(Border.BorderBrushProperty, _accentBrush, "Track"));
-            trig.Setters.Add(new Setter(Ellipse.FillProperty, _accentTextBrush, "Knob"));
-            trig.Setters.Add(new Setter(Ellipse.HorizontalAlignmentProperty, HorizontalAlignment.Right, "Knob"));
-            trig.Setters.Add(new Setter(Ellipse.MarginProperty, new Thickness(0, 0, 3, 0), "Knob"));
-            tpl.Triggers.Add(trig);
-
-            cb.Template = tpl;
-            cb.Checked += (s, e) => onChanged(true);
-            cb.Unchecked += (s, e) => onChanged(false);
-            return cb;
-        }
-
-        private void ClampToWorkArea()
-        {
-            int cx = (int)Math.Round(Left + (ActualWidth > 0 ? ActualWidth : Width) / 2.0);
-            int cy = (int)Math.Round(Top + (ActualHeight > 0 ? ActualHeight : 200) / 2.0);
-            var src = PresentationSource.FromVisual(this);
-            if (src != null && src.CompositionTarget != null)
+            bool curRight = initialRight;
+            var outer = new Border
             {
-                Point devPt = src.CompositionTarget.TransformToDevice.Transform(new Point(cx, cy));
-                cx = (int)Math.Round(devPt.X);
-                cy = (int)Math.Round(devPt.Y);
-            }
-            Rect wa = GetMonitorWorkAreaDip(cx, cy);
-            double h = ActualHeight;
-            if (Top + h > wa.Bottom - 10)
-                Top = Math.Max(wa.Top + 10, wa.Bottom - h - 10);
+                Background = _theme.PillTrackBg,
+                BorderBrush = _theme.BorderSubtle,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(2.5),
+                Height = 30
+            };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var bLeft = new Border { CornerRadius = new CornerRadius(5), Cursor = Cursors.Hand };
+            var lblLeft = new TextBlock { Text = leftText, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            bLeft.Child = lblLeft;
+            Grid.SetColumn(bLeft, 0);
+
+            var bRight = new Border { CornerRadius = new CornerRadius(5), Cursor = Cursors.Hand };
+            var lblRight = new TextBlock { Text = rightText, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            bRight.Child = lblRight;
+            Grid.SetColumn(bRight, 1);
+
+            grid.Children.Add(bLeft);
+            grid.Children.Add(bRight);
+            outer.Child = grid;
+
+            Action<bool> applyVisual = isRight =>
+            {
+                curRight = isRight;
+                bLeft.Background = isRight ? Brushes.Transparent : _theme.PillActiveBg;
+                lblLeft.Foreground = isRight ? _theme.TextSecondary : _theme.TextPrimary;
+                bRight.Background = isRight ? _theme.PillActiveBg : Brushes.Transparent;
+                lblRight.Foreground = isRight ? _theme.TextPrimary : _theme.TextSecondary;
+            };
+            applyVisual(initialRight);
+            setRight = applyVisual;
+
+            bLeft.MouseEnter += (s, e) => { if (curRight) bLeft.Background = _theme.PillHoverBg; };
+            bLeft.MouseLeave += (s, e) => { if (curRight) bLeft.Background = Brushes.Transparent; };
+            bRight.MouseEnter += (s, e) => { if (!curRight) bRight.Background = _theme.PillHoverBg; };
+            bRight.MouseLeave += (s, e) => { if (!curRight) bRight.Background = Brushes.Transparent; };
+
+            bLeft.MouseLeftButtonUp += (s, e) => { if (!curRight) return; applyVisual(false); onChanged(false); };
+            bRight.MouseLeftButtonUp += (s, e) => { if (curRight) return; applyVisual(true); onChanged(true); };
+            return outer;
         }
 
-        private UIElement MakeFluentSliderRow(string label, int initialVal, out TextBlock pctText, Action<int> onChanged, Thickness margin)
+        private UIElement MakeGlassSliderRow(string label, int initialVal, bool initialEnabled, out Action<bool> setEnabled, Action<int> onChanged)
         {
             int curIdx = GlassLevelIndex(initialVal);
-            int curVal = GlassLevels[curIdx];
-
-            var container = new StackPanel { Margin = margin };
-            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            bool isEnabled = initialEnabled;
+            var container = new StackPanel();
+            var top = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
             var valLbl = new TextBlock
             {
-                Text = curVal + "%",
-                Foreground = _textSecondary,
+                Text = GlassLevels[curIdx] + "%",
+                Foreground = _theme.AccentBrush,
                 FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
                 FontFamily = new FontFamily("Cascadia Mono, Consolas, Segoe UI"),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            pctText = valLbl;
             DockPanel.SetDock(valLbl, Dock.Right);
             top.Children.Add(valLbl);
-            top.Children.Add(new TextBlock
+            var titleLbl = new TextBlock
             {
                 Text = label,
-                Foreground = _textSecondary,
+                Foreground = _theme.TextSecondary,
                 FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center
-            });
+            };
+            top.Children.Add(titleLbl);
             container.Children.Add(top);
 
-            // Modern WinUI 3 9-Level Discrete Slider (entire 26px row is clickable/draggable!)
-            var trackGrid = new Grid { Height = 26, Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            var trackGrid = new Grid { Height = 24, Background = Brushes.Transparent, Cursor = Cursors.Hand };
             var bgTrack = new Border
             {
                 Height = 4,
                 CornerRadius = new CornerRadius(2),
-                Background = _borderBrush,
+                Background = _theme.BorderStrong,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 8, 0),
                 IsHitTestVisible = false
@@ -2057,7 +2564,7 @@ namespace FluentColorFlyoutApp
             {
                 Height = 4,
                 CornerRadius = new CornerRadius(2),
-                Background = _accentBrush,
+                Background = _theme.AccentBrush,
                 HorizontalAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 8, 0),
@@ -2066,36 +2573,31 @@ namespace FluentColorFlyoutApp
 
             var dotsCanvas = new Canvas { Background = Brushes.Transparent, IsHitTestVisible = false };
             var dots = new Ellipse[GlassLevels.Length];
-            var dotInactiveBrush = new SolidColorBrush(_darkMode ? Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x45, 0x00, 0x00, 0x00));
-            var dotActiveBrush = new SolidColorBrush(_darkMode ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xAA, 0xFF, 0xFF, 0xFF));
+            var dotOff = ColorMath.FrozenSolid(_theme.Dark ? Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x45, 0x00, 0x00, 0x00));
+            var dotOn = ColorMath.FrozenSolid(_theme.Dark ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xBB, 0xFF, 0xFF, 0xFF));
+            var disabledGray = ColorMath.FrozenSolid(_theme.Dark ? Color.FromRgb(0x6E, 0x6E, 0x76) : Color.FromRgb(0x9E, 0xA2, 0xAA));
             for (int i = 0; i < GlassLevels.Length; i++)
             {
-                dots[i] = new Ellipse { Width = 3.5, Height = 3.5, Fill = dotInactiveBrush };
+                dots[i] = new Ellipse { Width = 3.5, Height = 3.5, Fill = dotOff };
                 dotsCanvas.Children.Add(dots[i]);
             }
 
-            // Sleek Windows 11 WinUI 3 double-ring circular slider thumb
             var thumbOuter = new Grid
             {
-                Width = 18,
-                Height = 18,
+                Width = 17,
+                Height = 17,
                 IsHitTestVisible = false,
                 Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1, Opacity = 0.45, Color = Colors.Black }
             };
             var thumbRing = new Ellipse
             {
-                Width = 18,
-                Height = 18,
-                Fill = new SolidColorBrush(_darkMode ? Color.FromRgb(0x3A, 0x3A, 0x3A) : Colors.White),
-                Stroke = new SolidColorBrush(_darkMode ? Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x22, 0x00, 0x00, 0x00)),
+                Width = 17,
+                Height = 17,
+                Fill = ColorMath.FrozenSolid(_theme.Dark ? Color.FromRgb(0x3D, 0x3D, 0x42) : Colors.White),
+                Stroke = _theme.BorderStrong,
                 StrokeThickness = 1
             };
-            var thumbCore = new Ellipse
-            {
-                Width = 10,
-                Height = 10,
-                Fill = _accentBrush
-            };
+            var thumbCore = new Ellipse { Width = 9.5, Height = 9.5, Fill = _theme.AccentBrush };
             thumbOuter.Children.Add(thumbRing);
             thumbOuter.Children.Add(thumbCore);
             dotsCanvas.Children.Add(thumbOuter);
@@ -2105,56 +2607,67 @@ namespace FluentColorFlyoutApp
             trackGrid.Children.Add(dotsCanvas);
 
             bool dragging = false;
-
             Action updateVisual = () =>
             {
-                double w = trackGrid.ActualWidth;
-                double h = trackGrid.ActualHeight;
-                if (w <= 18) return;
-                double pad = 9.0;
-                double usable = w - pad * 2.0;
-                double frac = curIdx / (double)(GlassLevels.Length - 1);
+                valLbl.Foreground = isEnabled ? _theme.AccentBrush : disabledGray;
+                titleLbl.Foreground = isEnabled ? _theme.TextSecondary : disabledGray;
+                fillTrack.Background = isEnabled ? _theme.AccentBrush : disabledGray;
+                thumbCore.Fill = isEnabled ? _theme.AccentBrush : disabledGray;
+                container.Opacity = isEnabled ? 1.0 : 0.46;
+                trackGrid.IsEnabled = isEnabled;
+                trackGrid.Cursor = isEnabled ? Cursors.Hand : Cursors.Arrow;
 
+                double w = trackGrid.ActualWidth, h = trackGrid.ActualHeight;
+                if (w <= 18) return;
+                double pad = 9.0, usable = w - pad * 2.0;
+                double frac = curIdx / (double)(GlassLevels.Length - 1);
                 fillTrack.Width = Math.Max(0, frac * usable);
                 for (int i = 0; i < GlassLevels.Length; i++)
                 {
                     double cx = pad + (i / (double)(GlassLevels.Length - 1)) * usable;
-                    dots[i].Fill = (i < curIdx) ? dotActiveBrush : dotInactiveBrush;
+                    dots[i].Fill = (isEnabled && i < curIdx) ? dotOn : dotOff;
                     dots[i].Visibility = (i == curIdx) ? Visibility.Hidden : Visibility.Visible;
                     Canvas.SetLeft(dots[i], cx - dots[i].Width / 2.0);
                     Canvas.SetTop(dots[i], (h - dots[i].Height) / 2.0);
                 }
-
-                double tx = pad + frac * usable;
-                Canvas.SetLeft(thumbOuter, tx - thumbOuter.Width / 2.0);
+                Canvas.SetLeft(thumbOuter, pad + frac * usable - thumbOuter.Width / 2.0);
                 Canvas.SetTop(thumbOuter, (h - thumbOuter.Height) / 2.0);
                 valLbl.Text = GlassLevels[curIdx] + "%";
             };
 
+            setEnabled = en =>
+            {
+                isEnabled = en;
+                if (!en && dragging) { dragging = false; trackGrid.ReleaseMouseCapture(); }
+                thumbCore.Width = 9.5; thumbCore.Height = 9.5;
+                updateVisual();
+            };
+
             Action<Point> applyPt = pt =>
             {
+                if (!isEnabled) return;
                 double w = Math.Max(18.0, trackGrid.ActualWidth);
-                double pad = 9.0;
-                double usable = Math.Max(1.0, w - pad * 2.0);
+                double pad = 9.0, usable = Math.Max(1.0, w - pad * 2.0);
                 double f = Math.Max(0.0, Math.Min(1.0, (pt.X - pad) / usable));
                 int nIdx = (int)Math.Round(f * (GlassLevels.Length - 1));
                 if (nIdx != curIdx)
                 {
                     curIdx = nIdx;
-                    curVal = GlassLevels[curIdx];
                     updateVisual();
-                    onChanged(curVal);
+                    onChanged(GlassLevels[curIdx]);
                 }
             };
 
-            trackGrid.MouseEnter += (s, e) => { thumbCore.Width = 12; thumbCore.Height = 12; };
-            trackGrid.MouseLeave += (s, e) => { if (!dragging) { thumbCore.Width = 10; thumbCore.Height = 10; } };
+            trackGrid.MouseEnter += (s, e) => { if (isEnabled) { thumbCore.Width = 11.5; thumbCore.Height = 11.5; } };
+            trackGrid.MouseLeave += (s, e) => { if (!dragging) { thumbCore.Width = 9.5; thumbCore.Height = 9.5; } };
             trackGrid.SizeChanged += (s, e) => updateVisual();
-            trackGrid.MouseLeftButtonDown += (s, e) => { dragging = true; thumbCore.Width = 9; thumbCore.Height = 9; trackGrid.CaptureMouse(); applyPt(e.GetPosition(trackGrid)); };
-            trackGrid.MouseMove += (s, e) => { if (dragging) applyPt(e.GetPosition(trackGrid)); };
-            trackGrid.MouseLeftButtonUp += (s, e) => { dragging = false; thumbCore.Width = 10; thumbCore.Height = 10; trackGrid.ReleaseMouseCapture(); };
+            trackGrid.MouseLeftButtonDown += (s, e) => { if (!isEnabled) return; dragging = true; thumbCore.Width = 8.5; thumbCore.Height = 8.5; trackGrid.CaptureMouse(); applyPt(e.GetPosition(trackGrid)); };
+            trackGrid.MouseMove += (s, e) => { if (dragging && isEnabled) applyPt(e.GetPosition(trackGrid)); };
+            trackGrid.MouseLeftButtonUp += (s, e) => { dragging = false; thumbCore.Width = 9.5; thumbCore.Height = 9.5; trackGrid.ReleaseMouseCapture(); };
+            trackGrid.LostMouseCapture += (s, e) => { dragging = false; thumbCore.Width = 9.5; thumbCore.Height = 9.5; };
 
             container.Children.Add(trackGrid);
+            updateVisual();
             return container;
         }
 
@@ -2354,7 +2867,7 @@ namespace FluentColorFlyoutApp
         private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
         private const uint CREATE_NO_WINDOW = 0x08000000;
         private const int PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY = 0x00020012;
-        private const uint DESKTOP_APP_BREAKAWAY_FLAGS = 0x01 | 0x04; // ENABLE_PROCESS_TREE | OVERRIDE
+        private const uint DESKTOP_APP_BREAKAWAY_FLAGS = 0x01 | 0x04;
         private const uint STARTF_USESHOWWINDOW = 0x00000001;
         private const short SW_HIDE = 0;
         private const short SW_SHOWNORMAL = 1;
@@ -2436,11 +2949,6 @@ namespace FluentColorFlyoutApp
             return sb.ToString();
         }
 
-        /// <summary>
-        /// Launch an executable outside the MSIX AppX container (Desktop App Breakaway) so
-        /// HKCU registry writes (Classic menu / Startup) go to the REAL Windows registry and
-        /// child python processes never hit 0xc0000022.
-        /// </summary>
         public static int Run(string exePath, string args, string workDir, bool hidden, bool wait, int timeoutMs)
         {
             string cmdStr = Quote(exePath) + (string.IsNullOrEmpty(args) ? "" : (" " + args));
@@ -2502,7 +3010,6 @@ namespace FluentColorFlyoutApp
                 if (policyPtr != IntPtr.Zero) Marshal.FreeHGlobal(policyPtr);
             }
 
-            // Fallback: standard Process.Start
             try
             {
                 var psi = new ProcessStartInfo(exePath, args)
@@ -2561,7 +3068,7 @@ namespace FluentColorFlyoutApp
                 string marker = System.IO.Path.Combine(dataDir, ".staged_pkg");
                 if (!File.Exists(marker)) return null;
                 string fullName = File.ReadAllText(marker, Encoding.UTF8).Trim();
-                // FullName format: AtomicLab.FolderColor_1.0.7.0_x64__hs7c4qdfra7z2
+                // FullName format: AtomicLab.FolderColor_2.0.0.0_x64__hs7c4qdfra7z2
                 int firstUnderscore = fullName.IndexOf('_');
                 int pubSep = fullName.LastIndexOf("__", StringComparison.Ordinal);
                 if (firstUnderscore > 0 && pubSep > firstUnderscore)
@@ -2636,17 +3143,10 @@ namespace FluentColorFlyoutApp
         private readonly string _dataDir;
         private readonly bool _isStore;
         private readonly bool _dark;
-
-        private readonly SolidColorBrush _bgTint;
-        private readonly SolidColorBrush _cardBg;
-        private readonly SolidColorBrush _borderBrush;
-        private readonly SolidColorBrush _textPrimary;
-        private readonly SolidColorBrush _textSecondary;
-        private readonly SolidColorBrush _accentBrush;
+        private readonly WinUITheme _theme;
 
         private CheckBox _cbClassic;
         private CheckBox _cbStartup;
-        private TextBlock _modernBadge;
         private TextBlock _watcherStatusLbl;
         private Button _watcherToggleBtn;
         private Button _restartExpBtn;
@@ -2658,6 +3158,7 @@ namespace FluentColorFlyoutApp
         private TextBlock _statusText;
         private bool _ready = false;
         private bool _busy = false;
+        private bool _isClosing = false;
 
         public ControlCenterWindow()
         {
@@ -2665,19 +3166,14 @@ namespace FluentColorFlyoutApp
             _isStore = StoreRuntimeStager.IsWindowsAppsPath(_pkgRoot);
             _dataDir = StoreRuntimeStager.GetDataDir(_pkgRoot);
             _dark = NativeWin11.IsWindowsDarkMode();
-
-            _bgTint = new SolidColorBrush(_dark ? Color.FromArgb(0xC2, 0x18, 0x18, 0x1A) : Color.FromArgb(0xD8, 0xF5, 0xF5, 0xF8));
-            _cardBg = new SolidColorBrush(_dark ? Color.FromArgb(0x7C, 0x2A, 0x2A, 0x2E) : Color.FromArgb(0xE2, 0xFF, 0xFF, 0xFF));
-            _borderBrush = new SolidColorBrush(_dark ? Color.FromArgb(0x2C, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x22, 0x00, 0x00, 0x00));
-            _textPrimary = new SolidColorBrush(_dark ? Color.FromRgb(0xF5, 0xF5, 0xF7) : Color.FromRgb(0x18, 0x18, 0x1B));
-            _textSecondary = new SolidColorBrush(_dark ? Color.FromRgb(0xB0, 0xB0, 0xB8) : Color.FromRgb(0x55, 0x55, 0x62));
-            _accentBrush = new SolidColorBrush(Color.FromRgb(0xA5, 0x69, 0xD7));
+            _theme = new WinUITheme(_dark);
 
             Title = "Folder Color";
             Width = 510;
             SizeToContent = SizeToContent.Height;
             ResizeMode = ResizeMode.NoResize;
-            WindowStyle = WindowStyle.SingleBorderWindow;
+            WindowStyle = WindowStyle.None;
+            AllowsTransparency = true;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             ShowInTaskbar = true;
             Background = Brushes.Transparent;
@@ -2685,18 +3181,35 @@ namespace FluentColorFlyoutApp
             UseLayoutRounding = true;
             TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-            WindowChrome.SetWindowChrome(this, new WindowChrome
-            {
-                CaptionHeight = 0,
-                GlassFrameThickness = new Thickness(-1),
-                CornerRadius = new CornerRadius(10),
-                ResizeBorderThickness = new Thickness(0),
-                UseAeroCaptionButtons = false
-            });
-
             BuildUi();
-            SourceInitialized += (s, e) => NativeWin11.ApplyWin11FlyoutAcrylic(this, _dark);
-            Loaded += (s, e) => BeginBootstrap();
+            SourceInitialized += (s, e) =>
+            {
+                NativeWin11.ApplyWin11Acrylic(this, _dark, 50);
+                var src = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+                if (src != null)
+                {
+                    src.AddHook((IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+                    {
+                        if (msg == 0x0100 && wParam.ToInt32() == 0x1B) // WM_KEYDOWN + VK_ESCAPE
+                        {
+                            SafeClose();
+                            handled = true;
+                        }
+                        return IntPtr.Zero;
+                    });
+                }
+            };
+            Loaded += (s, e) => { BeginBootstrap(); Keyboard.Focus(this); };
+            Closing += (s, e) => { _isClosing = true; };
+            NativeWin11.AttachSmoothDrag(this);
+            PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { SafeClose(); e.Handled = true; } };
+        }
+
+        private void SafeClose()
+        {
+            if (_isClosing) return;
+            _isClosing = true;
+            try { Close(); } catch { }
         }
 
         private string ExecRoot { get { return _isStore ? _dataDir : _pkgRoot; } }
@@ -2748,13 +3261,13 @@ namespace FluentColorFlyoutApp
             c.Children.Add(new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M 6,0 L 34,0 C 39,0 41,10 47,10 L 94,10 C 97.5,10 100,12.5 100,16 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,6 C 0,2.5 2.5,0 6,0 Z"),
-                Fill = new SolidColorBrush(Color.FromRgb(0x86, 0x58, 0xC4)),
+                Fill = ColorMath.FrozenSolid(Color.FromRgb(0x86, 0x58, 0xC4)),
                 RenderTransform = new ScaleTransform(sx, sy)
             });
             c.Children.Add(new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M 6,18 L 36,18 C 41,18 43,12 48,12 L 94,12 C 97.5,12 100,14.5 100,18 L 100,73 C 100,76.5 97.5,79 94,79 L 6,79 C 2.5,79 0,76.5 0,73 L 0,24 C 0,20.5 2.5,18 6,18 Z"),
-                Fill = new LinearGradientBrush(Color.FromRgb(0xBD, 0x7A, 0xE4), Color.FromRgb(0x8C, 0x54, 0xCC), 90),
+                Fill = ColorMath.Frozen(new LinearGradientBrush(Color.FromRgb(0xBD, 0x7A, 0xE4), Color.FromRgb(0x8C, 0x54, 0xCC), 90)),
                 RenderTransform = new ScaleTransform(sx, sy)
             });
             return c;
@@ -2764,8 +3277,8 @@ namespace FluentColorFlyoutApp
         {
             return new Border
             {
-                Background = _cardBg,
-                BorderBrush = _borderBrush,
+                Background = _theme.CardBg,
+                BorderBrush = _theme.BorderSubtle,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(8),
                 Padding = new Thickness(14, 11, 14, 11),
@@ -2775,12 +3288,14 @@ namespace FluentColorFlyoutApp
 
         private Button MakeBtn(string text, bool primary, Action onClick)
         {
+            var bgNormal = primary ? _theme.AccentBrush : _theme.ControlBg;
+            var bgHover = primary ? _theme.AccentHoverBrush : _theme.ControlHoverBg;
             var btn = new Button
             {
                 Content = text,
-                Background = primary ? _accentBrush : _cardBg,
-                Foreground = primary ? Brushes.White : _textPrimary,
-                BorderBrush = _borderBrush,
+                Background = bgNormal,
+                Foreground = primary ? _theme.AccentTextBrush : _theme.TextPrimary,
+                BorderBrush = _theme.BorderSubtle,
                 BorderThickness = new Thickness(primary ? 0 : 1),
                 FontSize = 12.2,
                 FontWeight = FontWeights.SemiBold,
@@ -2801,20 +3316,21 @@ namespace FluentColorFlyoutApp
             b.AppendChild(cp);
             tpl.VisualTree = b;
             btn.Template = tpl;
+            btn.MouseEnter += (s, e) => btn.Background = bgHover;
+            btn.MouseLeave += (s, e) => btn.Background = bgNormal;
             btn.Click += (s, e) => onClick();
             return btn;
         }
 
         private void BuildUi()
         {
-            var root = new Border { Background = _bgTint, Padding = new Thickness(22, 18, 22, 18) };
+            var root = new Border { Background = Brushes.Transparent, Padding = new Thickness(22, 18, 22, 18) };
             var stack = new StackPanel();
 
-            // Header (draggable)
+            // Header
             var hdr = new DockPanel { Margin = new Thickness(0, 0, 0, 14), Background = Brushes.Transparent };
-            hdr.MouseLeftButtonDown += (s, e) => { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
 
-            var xBtn = MakeBtn("\u2715", false, () => Close());
+            var xBtn = MakeBtn("\u2715", false, SafeClose);
             xBtn.Width = 28; xBtn.Height = 28; xBtn.Padding = new Thickness(0); xBtn.FontSize = 11;
             DockPanel.SetDock(xBtn, Dock.Right);
             hdr.Children.Add(xBtn);
@@ -2828,16 +3344,16 @@ namespace FluentColorFlyoutApp
             titleStack.Children.Add(new TextBlock
             {
                 Text = "Folder Color",
-                Foreground = _textPrimary,
+                Foreground = _theme.TextPrimary,
                 FontSize = 18,
                 FontWeight = FontWeights.SemiBold
             });
             titleStack.Children.Add(new TextBlock
             {
                 Text = _isStore
-                    ? "Version 1.0.7  \u2022  Microsoft Store Edition"
-                    : "Version 1.0.7  \u2022  Settings & Quick Actions",
-                Foreground = _textSecondary,
+                    ? "Version 2.0.0  \u2022  Microsoft Store Edition"
+                    : "Version 2.0.0  \u2022  Settings & Quick Actions",
+                Foreground = _theme.TextSecondary,
                 FontSize = 11.5,
                 Margin = new Thickness(0, 2, 0, 0)
             });
@@ -2850,13 +3366,12 @@ namespace FluentColorFlyoutApp
             menuStack.Children.Add(new TextBlock
             {
                 Text = "Right-Click Menus & Integration",
-                Foreground = _textPrimary,
+                Foreground = _theme.TextPrimary,
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 0, 10)
             });
 
-            // Modern Win11 Menu Row
             var modRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
             _restartExpBtn = MakeBtn("Restart Explorer", false, RestartExplorer);
             _restartExpBtn.Height = 28;
@@ -2868,56 +3383,55 @@ namespace FluentColorFlyoutApp
             modText.Children.Add(new TextBlock
             {
                 Text = "Windows 11 Modern Right-Click Menu",
-                Foreground = _textPrimary,
+                Foreground = _theme.TextPrimary,
                 FontSize = 12
             });
-            _modernBadge = new TextBlock
+            var modernBadge = new TextBlock
             {
                 Text = _isStore
                     ? "\u2713 Registered automatically by Microsoft Store (click Restart Explorer if not visible yet)"
                     : "\u2713 Installed (appears directly on right-click in Windows 11)",
-                Foreground = new SolidColorBrush(Color.FromRgb(0x4C, 0xB8, 0x6A)),
+                Foreground = ColorMath.FrozenSolid(Color.FromRgb(0x4C, 0xB8, 0x6A)),
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 2, 0, 0)
             };
-            modText.Children.Add(_modernBadge);
+            modText.Children.Add(modernBadge);
             modRow.Children.Add(modText);
             menuStack.Children.Add(modRow);
 
-            // Classic Menu Checkbox
             _cbClassic = new CheckBox
             {
                 Content = new TextBlock
                 {
                     Text = "Classic Right-Click Menu (Windows 10 & Shift + Right-Click)",
-                    Foreground = _textPrimary,
+                    Foreground = _theme.TextPrimary,
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap
                 },
                 IsChecked = IsClassicMenuInstalled(),
                 Margin = new Thickness(0, 0, 0, 8),
-                VerticalContentAlignment = VerticalAlignment.Center
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand
             };
             menuStack.Children.Add(_cbClassic);
 
-            // Auto-start Checkbox
             _cbStartup = new CheckBox
             {
                 Content = new TextBlock
                 {
                     Text = "Start Dynamic Thumbnail Watcher at Windows login (optional \u2014 auto-starts on demand)",
-                    Foreground = _textPrimary,
+                    Foreground = _theme.TextPrimary,
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap
                 },
                 IsChecked = IsStartupEnabled(),
                 Margin = new Thickness(0, 0, 0, 10),
-                VerticalContentAlignment = VerticalAlignment.Center
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand
             };
             menuStack.Children.Add(_cbStartup);
 
-            // Dynamic Watcher Row
             var watchRow = new DockPanel();
             _watcherToggleBtn = MakeBtn("Start Watcher", false, ToggleWatcher);
             _watcherToggleBtn.Height = 28;
@@ -2928,7 +3442,7 @@ namespace FluentColorFlyoutApp
 
             _watcherStatusLbl = new TextBlock
             {
-                Foreground = _textSecondary,
+                Foreground = _theme.TextSecondary,
                 FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
@@ -2945,7 +3459,7 @@ namespace FluentColorFlyoutApp
             actStack.Children.Add(new TextBlock
             {
                 Text = "Quick Folder Actions",
-                Foreground = _textPrimary,
+                Foreground = _theme.TextPrimary,
                 FontSize = 12.5,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 0, 10)
@@ -2979,7 +3493,7 @@ namespace FluentColorFlyoutApp
             _statusText = new TextBlock
             {
                 Text = _isStore ? "Preparing local Folder Color runtime..." : "Ready.",
-                Foreground = _textSecondary,
+                Foreground = _theme.TextSecondary,
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(2, 2, 2, 6)
@@ -2992,8 +3506,8 @@ namespace FluentColorFlyoutApp
                 Minimum = 0,
                 Maximum = 100,
                 Value = 0,
-                Foreground = _accentBrush,
-                Background = _borderBrush,
+                Foreground = _theme.AccentBrush,
+                Background = _theme.BorderSubtle,
                 BorderThickness = new Thickness(0),
                 Margin = new Thickness(0, 0, 0, 12),
                 Visibility = Visibility.Collapsed
@@ -3008,7 +3522,7 @@ namespace FluentColorFlyoutApp
             DockPanel.SetDock(_applyBtn, Dock.Right);
             footer.Children.Add(_applyBtn);
 
-            var closeBtn = MakeBtn("Close", false, () => Close());
+            var closeBtn = MakeBtn("Close", false, SafeClose);
             closeBtn.Height = 34;
             closeBtn.MinWidth = 82;
             closeBtn.Margin = new Thickness(0, 0, 8, 0);
@@ -3046,8 +3560,8 @@ namespace FluentColorFlyoutApp
         private void SetStatus(string msg, bool isOk)
         {
             _statusText.Foreground = isOk
-                ? new SolidColorBrush(Color.FromRgb(0x4C, 0xB8, 0x6A))
-                : _textSecondary;
+                ? ColorMath.FrozenSolid(Color.FromRgb(0x4C, 0xB8, 0x6A))
+                : _theme.TextSecondary;
             _statusText.Text = msg;
         }
 
@@ -3070,7 +3584,6 @@ namespace FluentColorFlyoutApp
                     }));
                 });
 
-                // Migrate legacy HKCU\Run startup key (from v1.0.6) to native Microsoft Store StartupTask
                 if (_isStore && StoreStartupTask.HasPackageIdentity() && StoreStartupTask.HasLegacyRunKey())
                 {
                     StoreStartupTask.SetEnabled(true);
@@ -3109,7 +3622,6 @@ namespace FluentColorFlyoutApp
                 if (_isStore && StoreStartupTask.HasPackageIdentity())
                 {
                     string st = StoreStartupTask.SetEnabled(wantStartup);
-                    // Always keep legacy HKCU\Run clean on Store edition
                     if (StoreStartupTask.HasLegacyRunKey())
                         UnpackagedLauncher.Run(py, UnpackagedLauncher.Quote(ContextPy) + " startup-off", ExecRoot, true, true, 10000);
                     if (wantStartup && string.Equals(st, "DisabledByUser", StringComparison.OrdinalIgnoreCase))
@@ -3252,8 +3764,8 @@ namespace FluentColorFlyoutApp
             Task.Run(() =>
             {
                 string py = File.Exists(PythonExe) ? PythonExe : "python.exe";
-                string eng = System.IO.Path.Combine(ExecRoot, "engine").Replace("'", "\\'");
-                string code = "import sys; sys.path.insert(0, r'" + eng + "'); from state import list_folder_entries; from compositor import clear_folder_color; [clear_folder_color(e['path']) for e in list_folder_entries()]";
+                string eng = System.IO.Path.Combine(ExecRoot, "engine").Replace("\\", "\\\\").Replace("'", "\\'");
+                string code = "import sys; sys.path.insert(0, '" + eng + "'); from state import list_folder_entries; from compositor import clear_folder_color; [clear_folder_color(e['path']) for e in list_folder_entries()]";
                 UnpackagedLauncher.Run(py, "-c " + UnpackagedLauncher.Quote(code), ExecRoot, true, true, 30000);
                 Dispatcher.BeginInvoke((Action)(() =>
                 {
