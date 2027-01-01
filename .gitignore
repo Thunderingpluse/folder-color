@@ -5,8 +5,11 @@ cache/
 desktop.ini
 shell_ext/pythonw_path.txt
 
-# Local demo folders & screen recordings
+# Local demo folders, prototype lab, archives & screen recordings
 previews/*/
+v2_popup_lab/
+v2_1_instant_lab/
+archive/
 *.mp4
 
 # Generated per-user custom/glass icons & assets
