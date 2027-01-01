@@ -1,12 +1,12 @@
 """
 Build Script for Microsoft Store Full Self-Contained MSIX Package:
-  e:\Coding work\Antigravity\S1\Windows Folder Icons\Windows exe\FolderColor_Store_2.0.0.0_x64.msix
+  e:\Coding work\Antigravity\S1\Windows Folder Icons\Windows exe\FolderColor_Store_2.1.0.0_x64.msix
 
 Uses your official Microsoft Partner Center Product Identity:
   Name:                 AtomicLab.FolderColor
   Publisher:            CN=91B9E384-EB4E-4830-8975-BD4E656D7F37
   PublisherDisplayName: Atomic Lab
-  Version:              2.0.0.0
+  Version:              2.1.0.0
 
 Note: Microsoft Store signs MSIX packages automatically upon upload, so the Store
 submission MSIX is intentionally unsigned.
@@ -31,7 +31,7 @@ SDK_BIN = Path(r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64")
 MAKEAPPX = SDK_BIN / "makeappx.exe"
 MAKEPRI = SDK_BIN / "makepri.exe"
 
-VERSION = "2.0.0.0"
+VERSION = "2.1.0.0"
 OUT_MSIX = OUT_DIR / f"FolderColor_Store_{VERSION}_x64.msix"
 
 STORE_MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
