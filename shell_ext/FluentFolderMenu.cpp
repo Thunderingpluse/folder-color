@@ -11,6 +11,9 @@
 #include <string>
 #include <vector>
 
+#include "AtomicStoreStager.hpp"
+#include "HoverPrewarmHook.hpp"
+
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
@@ -110,12 +113,59 @@ static std::wstring GetPackageFolderName(const std::wstring& rootDir) {
     return (pos == std::wstring::npos) ? trimmed : trimmed.substr(pos + 1);
 }
 
+static bool FileExistsNonEmptyW(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) return false;
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+    return (fad.nFileSizeHigh > 0 || fad.nFileSizeLow > 0);
+}
+
+static bool VerifyCriticalStagedFiles(const std::wstring& dataDir) {
+    return FileExistsNonEmptyW(dataDir + L"\\runtime\\python.exe") &&
+           FileExistsNonEmptyW(dataDir + L"\\runtime\\pythonw.exe") &&
+           FileExistsNonEmptyW(dataDir + L"\\engine\\worker_stdio.py") &&
+           FileExistsNonEmptyW(dataDir + L"\\engine\\cli.py");
+}
+
+static void DeleteDirRecursiveSilent(const std::wstring& dir) {
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            std::wstring p = dir + L"\\" + fd.cFileName;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) DeleteDirRecursiveSilent(p);
+            else DeleteFileW(p.c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(dir.c_str());
+}
+
+static void ReapStagingArtifactsW(const std::wstring& dataDir) {
+    folder_color::atomic_stage::ReapUnlockedTombstones(dataDir);
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW((dataDir + L"\\.staged_pkg.tmp-*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+                DeleteFileW((dataDir + L"\\" + fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    h = FindFirstFileW((dataDir + L"\\.stage-engine-*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                DeleteDirRecursiveSilent(dataDir + L"\\" + fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+}
+
 static bool IsStoreRuntimeStaged(const std::wstring& rootDir, const std::wstring& dataDir) {
     if (!IsStorePackageRoot(rootDir) || dataDir == rootDir) return true;
-    std::wstring pyw = dataDir + L"\\runtime\\pythonw.exe";
-    std::wstring fly = dataDir + L"\\shell_ext\\FluentColorFlyout.exe";
-    if (GetFileAttributesW(pyw.c_str()) == INVALID_FILE_ATTRIBUTES ||
-        GetFileAttributesW(fly.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (!VerifyCriticalStagedFiles(dataDir)) {
         return false;
     }
     std::wstring markerPath = dataDir + L"\\.staged_pkg";
@@ -147,22 +197,26 @@ static void CopyDirRecursiveSilent(const std::wstring& srcDir, const std::wstrin
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (recurseSubdirs) CopyDirRecursiveSilent(sp, dp, true);
         } else {
-            CopyFileW(sp.c_str(), dp.c_str(), FALSE);
+            folder_color::atomic_stage::CopyFileLockSafe(sp, dp);
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
+    folder_color::atomic_stage::ReapUnlockedTombstones(dstDir);
 }
 
 static void EnsureStoreRuntimeStaged(const std::wstring& rootDir, const std::wstring& dataDir) {
     if (!IsStorePackageRoot(rootDir) || dataDir == rootDir) return;
     if (IsStoreRuntimeStaged(rootDir, dataDir)) return;
 
-    HANDLE hMtx = CreateMutexW(nullptr, FALSE, L"Local\\FolderColorStoreStageLock_v1");
+    HANDLE hMtx = CreateMutexW(nullptr, FALSE, L"Local\\FolderColorStoreStageLock_v2_1");
     if (hMtx) WaitForSingleObject(hMtx, 30000);
     if (!IsStoreRuntimeStaged(rootDir, dataDir)) {
         CreateDirectoryW(dataDir.c_str(), nullptr);
+        std::wstring stageEng = dataDir + L"\\.stage-engine-" + std::to_wstring(GetCurrentProcessId());
+        DeleteDirRecursiveSilent(stageEng);
+
+        CopyDirRecursiveSilent(rootDir + L"\\engine", stageEng, true);
         CopyDirRecursiveSilent(rootDir + L"\\runtime", dataDir + L"\\runtime", true);
-        CopyDirRecursiveSilent(rootDir + L"\\engine", dataDir + L"\\engine", true);
         CopyDirRecursiveSilent(rootDir + L"\\assets", dataDir + L"\\assets", true);
         CopyDirRecursiveSilent(rootDir + L"\\icons", dataDir + L"\\icons", false);
         CreateDirectoryW((dataDir + L"\\shell_ext").c_str(), nullptr);
@@ -171,26 +225,37 @@ static void EnsureStoreRuntimeStaged(const std::wstring& rootDir, const std::wst
             std::wstring sp = rootDir + L"\\shell_ext\\" + ex;
             std::wstring dp = dataDir + L"\\shell_ext\\" + ex;
             if (GetFileAttributesW(sp.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                CopyFileW(sp.c_str(), dp.c_str(), FALSE);
+                folder_color::atomic_stage::CopyFileLockSafe(sp, dp);
             }
         }
-        std::wstring pkgName = GetPackageFolderName(rootDir);
-        int u8len = WideCharToMultiByte(CP_UTF8, 0, pkgName.c_str(), (int)pkgName.size(), nullptr, 0, nullptr, nullptr);
-        if (u8len > 0) {
-            std::string u8(u8len, '\0');
-            WideCharToMultiByte(CP_UTF8, 0, pkgName.c_str(), (int)pkgName.size(), &u8[0], u8len, nullptr, nullptr);
-            HANDLE hOut = CreateFileW((dataDir + L"\\.staged_pkg").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (hOut != INVALID_HANDLE_VALUE) {
-                DWORD wb = 0;
-                WriteFile(hOut, u8.data(), (DWORD)u8.size(), &wb, nullptr);
-                CloseHandle(hOut);
+
+        // Promote staged engine\ only if critical scripts verified intact
+        if (FileExistsNonEmptyW(stageEng + L"\\worker_stdio.py") &&
+            FileExistsNonEmptyW(stageEng + L"\\cli.py")) {
+            CopyDirRecursiveSilent(stageEng, dataDir + L"\\engine", true);
+        }
+        DeleteDirRecursiveSilent(stageEng);
+
+        // Verify all critical files exist and are non-empty before atomic marker commit
+        if (VerifyCriticalStagedFiles(dataDir)) {
+            std::wstring pkgName = GetPackageFolderName(rootDir);
+            std::string u8 = folder_color::shell_hook::WideToUtf8(pkgName);
+            if (!u8.empty()) {
+                folder_color::atomic_stage::WriteMarkerAtomic(dataDir + L"\\.staged_pkg", u8);
             }
         }
+        ReapStagingArtifactsW(dataDir);
     }
     if (hMtx) {
         ReleaseMutex(hMtx);
         CloseHandle(hMtx);
     }
+}
+
+static std::wstring ResolveTier0FlyoutExe() {
+    // Tier-0 rule: launch FluentColorFlyout.exe directly from the package/install dir
+    // so Custom Color NEVER stalls waiting on copying Python runtime/.
+    return GetDllDir() + L"\\FluentColorFlyout.exe";
 }
 
 static std::wstring EnsurePersistentPresetIco(const std::wstring& rootDir, const std::wstring& cleanIco) {
@@ -668,14 +733,17 @@ public:
         if (m_action == SubAction::OpenPicker) {
             POINT pt = {};
             GetCursorPos(&pt);
-            std::wstring flyoutExe = IsStorePackageRoot(rootDir)
-                ? (execRoot + L"\\shell_ext\\FluentColorFlyout.exe")
-                : (dllDir + L"\\FluentColorFlyout.exe");
+            // v2.1.0 Fast Path (~3-10ms): summon pre-warmed host over Named Pipe (waits up to 1200ms while host mutex stays alive)
+            if (folder_color::shell_hook::TrySummonWarmHost(pt.x, pt.y, folders, 1200, 150)) {
+                return S_OK;
+            }
+            // Tier-0 Cold Fallback: launch Flyout directly (zero runtime/ staging stall, never drops a click!)
+            std::wstring flyoutExe = ResolveTier0FlyoutExe();
             std::wstring args = L"--pos " + std::to_wstring(pt.x) + L" " + std::to_wstring(pt.y);
             for (const auto& folder : folders) {
                 args += L" " + QuoteArg(folder);
             }
-            LaunchWithAutoStage(rootDir, flyoutExe, args, execRoot);
+            LaunchSilentProcess(flyoutExe, args, rootDir);
             return S_OK;
         }
 
@@ -902,6 +970,14 @@ public:
 
     IFACEMETHODIMP EnumSubCommands(IEnumExplorerCommand** ppEnum) override {
         if (!ppEnum) return E_POINTER;
+
+        // v2.1.0 Hover Pre-Warm (Tier-0, non-blocking <0.5ms):
+        // Silently warms FluentColorFlyout.exe off-screen while the user reads the submenu.
+        folder_color::shell_hook::PrewarmFlyoutOnMenuHover(
+            ResolveTier0FlyoutExe(),
+            GetRootDir(),
+            LaunchSilentProcess);
+
         std::wstring iconsDir = GetRootDir() + L"\\icons\\";
         std::vector<IExplorerCommand*> items;
 
