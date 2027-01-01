@@ -8,7 +8,7 @@ High-resolution **Windows 11 Fluent colored folder icons** with **automatic live
 
 - **15 High-Resolution Fluent Presets** — Supersampled (`2048×2048` → multi-resolution `256..16px` `.ico`) matching Windows 11's native Fluent folder geometry and lighting.
 - **Dynamic Live File Thumbnails** — Automatically previews direct files inside colored folders (photos, PDFs, Office docs, videos, etc.) via Windows' native `IShellItemImageFactory`.
-- **Redesigned WinUI 3 Custom Color & Liquid Glass Popup (`v2.0`)** — Translucent always-active 50% Windows 11 Acrylic "Studio Split" inspector anchored beside your cursor (in both Dark & Light mode):
+- **Instant WinUI 3 Custom Color & Liquid Glass Popup (`v2.1`)** — Opens instantaneously (`< 10 ms`) via **Hover Pre-Warm** + **Named Pipe** single-flight summon, **Multicore JIT**, and **non-blocking atomic Store staging** (zero fresh-install stall, auto-exits to 0 MB RAM after 15 s idle), featuring a translucent always-active 50% Windows 11 Acrylic "Studio Split" inspector anchored beside your cursor (in both Dark & Light mode):
   - Huge live 60 FPS interactive Fluent folder preview with Solid/Glass rendering and one-click **Files: On / Off** thumbnail preview toggle.
   - 2D Saturation/Brightness + Rainbow Hue + Hex/RGB input + 4 Recent colors + silky-smooth 1:1 window dragging.
   - Zero-jump **Solid | Glass** segmented switch with an always-visible 9-level grain-free **Clear → Frosted** WinUI 3 slider.
