@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production (Win32 Acrylic, Smooth 1:1 Drag & Multi-Monitor Helpers)
+// Folder Color v2.4.0.0 — Production (Win32 Acrylic, Smooth 1:1 Drag & Multi-Monitor Helpers)
 // Native Win32 Acrylic, Smooth 1:1 Drag, Multi-Monitor Clamp, Theme/Accent Detection
 
 using System;
@@ -72,6 +72,13 @@ namespace FolderColor.Flyout.V1
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);
 
+        public static POINT GetCursorScreenPoint()
+        {
+            POINT pt;
+            GetCursorPos(out pt);
+            return pt;
+        }
+
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
@@ -112,7 +119,7 @@ namespace FolderColor.Flyout.V1
             return false;
         }
 
-        public static void AttachSmoothDrag(Window window, Action onDragStart = null)
+        public static void AttachSmoothDrag(Window window, Action onDragStart = null, double maxHeaderHeightDip = 46.0)
         {
             bool dragging = false;
             POINT startCursor = new POINT();
@@ -121,6 +128,7 @@ namespace FolderColor.Flyout.V1
             window.PreviewMouseLeftButtonDown += (s, e) =>
             {
                 if (e.ButtonState != MouseButtonState.Pressed) return;
+                if (maxHeaderHeightDip > 0.0 && e.GetPosition(window).Y > maxHeaderHeightDip) return;
                 if (IsInteractiveElement(e.OriginalSource as DependencyObject)) return;
 
                 if (onDragStart != null) onDragStart();
