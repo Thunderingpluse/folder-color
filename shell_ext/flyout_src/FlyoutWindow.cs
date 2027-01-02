@@ -1,8 +1,9 @@
-// Folder Color v2.1.0.0 — Production V2 "Studio Split" Custom Color Flyout Window (Track V1: C# WPF + Hover Pre-Warm)
-// Driven by Blood-inspired FlyoutReducer (State + Msg -> Cmds).
+// Folder Color v2.4.0.0 — Production V2 "Studio Split" Custom Color Flyout Window (Track V1: C# WPF + Hover Pre-Warm)
+// Driven by Blood-inspired FlyoutReducer (State + Msg -> Cmds) + closed-form 60 FPS SpringTicker (Motion.cs).
 // Features:
 //  - <5ms Hover Pre-Warm Named Pipe summon + 15s idle self-exit (0 MB idle RAM)
-//  - Fixed 492x395 WinUI 3 layout (zero SizeToContent 2nd layout pass, zero BlurEffect shaders)
+//  - Closed-form 60 FPS springs for Solid|Glass pill, 9-level Frost clicks, and Recent/Hex color glide (0% idle CPU when settled)
+//  - Fixed 492x395 WinUI 3 layout (zero SizeToContent 2nd layout pass, lazy frosted-flap blur only when Glass > 0)
 //  - Lazy _optionsPopup with all production options (Dynamic, Watcher, Startup, Refresh, Reset, Modern/Classic menus, Settings)
 //  - Always-active 50% Windows 11 Acrylic (Dark & Light live refresh on every summon) + silky 1:1 SetWindowPos drag
 //  - Non-blocking Tier-1 Store staging ("Preparing engine..." only if Apply is clicked mid-copy)
@@ -37,6 +38,8 @@ namespace FolderColor.Flyout.V1
 
         private List<string> _recentColors = new List<string> { "#4F46E5", "#A569D7", "#7CD088", "#EE700E" };
         private Dictionary<string, bool> _recentGlass = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, int> _recentFrost = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> _pinnedColors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         private readonly DispatcherTimer _activeIdleTimer;
         private readonly DispatcherTimer _warmExitTimer;
@@ -47,6 +50,7 @@ namespace FolderColor.Flyout.V1
         private bool _updatingInputs;
         private bool _draggingSv;
         private bool _draggingHue;
+        private bool _draggingFrost;
         private bool _inModalDialog;
         private volatile bool _exiting;
         private DateTime _optionsPopupClosedAt = DateTime.MinValue;
@@ -54,6 +58,14 @@ namespace FolderColor.Flyout.V1
         private string _pendingSummonId;
         private double _summonStartMs;
         private CancellationTokenSource _applyCts = new CancellationTokenSource();
+
+        // Closed-form 60 FPS motion springs (0% idle CPU when settled)
+        private SpringValue _pillSpring;
+        private SpringValue _frostSpring;
+        private SpringValue _rSpring;
+        private SpringValue _gSpring;
+        private SpringValue _bSpring;
+        private SpringTicker _springTicker;
 
         // UI references
         private Border _rootBorder;
@@ -75,9 +87,9 @@ namespace FolderColor.Flyout.V1
         private Border _optionsPopBorder;
         private StackPanel _optionsMenuStack;
 
-        private Action<bool> _setPillVisual;
+        private Action<double, bool> _renderPillVisual;
         private Action _refreshPillTheme;
-        private Action<int, bool> _syncSlider;
+        private Action<double, int, bool> _renderSliderVisual;
         private Action _refreshSliderTheme;
 
         private Canvas _svCanvas;
@@ -87,6 +99,8 @@ namespace FolderColor.Flyout.V1
         private Ellipse _hueThumb;
         private Button _formatBtn;
         private TextBox _codeInput;
+        private Button _eyedropperBtn;
+        private System.Windows.Shapes.Path _eyedropperIcon;
         private StackPanel _recentPanel;
         private Button _applyBtn;
 
@@ -98,7 +112,7 @@ namespace FolderColor.Flyout.V1
             bool dark = _svc.Theme.IsDarkMode();
             _tokens = FlyoutTokens.Create(dark, _svc.Theme.GetAccentColor(dark));
             _state = FlyoutState.InitialWarm(dark, _svc.Staging.IsStaged);
-            _recentColors = _svc.Config.LoadRecentColors(out _recentGlass);
+            _recentColors = _svc.Config.LoadRecentColors(out _recentGlass, out _recentFrost, out _pinnedColors);
 
             Title = "Folder Color";
             Width = FlyoutTokens.WindowWidth;
@@ -118,6 +132,14 @@ namespace FolderColor.Flyout.V1
             Left = -32000;
             Top = -32000;
             Opacity = 0;
+
+            Color initC = CurrentColor();
+            _pillSpring = SpringValue.Rest(_state.GlassEnabled ? 1.0 : 0.0);
+            _frostSpring = SpringValue.Rest(_state.GlassFrost);
+            _rSpring = SpringValue.Rest(initC.R);
+            _gSpring = SpringValue.Rest(initC.G);
+            _bSpring = SpringValue.Rest(initC.B);
+            _springTicker = new SpringTicker(StepSprings);
 
             BuildUi();
 
@@ -148,7 +170,7 @@ namespace FolderColor.Flyout.V1
             {
                 if (_optionsPopup != null && _optionsPopup.IsOpen)
                     _optionsPopup.IsOpen = false;
-            });
+            }, maxHeaderHeightDip: 46.0);
 
             AddHandler(PreviewMouseDownEvent, new MouseButtonEventHandler((s, e) => ResetActiveTimerIfVisible()), true);
             AddHandler(PreviewMouseMoveEvent, new MouseEventHandler((s, e) => { if (e.LeftButton == MouseButtonState.Pressed) ResetActiveTimerIfVisible(); }), true);
@@ -195,6 +217,7 @@ namespace FolderColor.Flyout.V1
 
         public void WarmUpHidden()
         {
+            SnapAllSpringsToState();
             Show();
             UpdateColorVisuals();
             UpdateLayout();
@@ -203,6 +226,65 @@ namespace FolderColor.Flyout.V1
             _warmExitTimer.Start();
             if (!_state.StagingReady)
                 StartBackgroundStaging();
+        }
+
+        private static byte ClampByte(double v)
+        {
+            int iv = (int)Math.Round(v);
+            return (byte)(iv < 0 ? 0 : (iv > 255 ? 255 : iv));
+        }
+
+        private Color AnimatedFolderColor()
+        {
+            return Color.FromRgb(ClampByte(_rSpring.X), ClampByte(_gSpring.X), ClampByte(_bSpring.X));
+        }
+
+        private void SnapAllSpringsToState()
+        {
+            if (_springTicker != null) _springTicker.Stop();
+            Color cur = CurrentColor();
+            _pillSpring.Snap(_state.GlassEnabled ? 1.0 : 0.0);
+            _frostSpring.Snap(_state.GlassFrost);
+            _rSpring.Snap(cur.R);
+            _gSpring.Snap(cur.G);
+            _bSpring.Snap(cur.B);
+        }
+
+        private void RetargetColorSprings(Color target, bool animate)
+        {
+            bool allow = animate && SpringTicker.AnimationsAllowed;
+            _rSpring.Retarget(target.R, allow);
+            _gSpring.Retarget(target.G, allow);
+            _bSpring.Retarget(target.B, allow);
+            if (_rSpring.IsMoving || _gSpring.IsMoving || _bSpring.IsMoving)
+                _springTicker.Wake();
+        }
+
+        private bool StepSprings(double dt)
+        {
+            bool pillWasMoving = _pillSpring.IsMoving;
+            bool frostWasMoving = _frostSpring.IsMoving;
+            bool colorWasMoving = _rSpring.IsMoving || _gSpring.IsMoving || _bSpring.IsMoving;
+
+            bool pillStill = _pillSpring.Advance(SpringSpec.SnappyPill, dt, 0.001);
+            bool frostStill = _frostSpring.Advance(SpringSpec.FrostSlider, dt, 0.05);
+            bool rStill = _rSpring.Advance(SpringSpec.ColorGlide, dt, 0.35);
+            bool gStill = _gSpring.Advance(SpringSpec.ColorGlide, dt, 0.35);
+            bool bStill = _bSpring.Advance(SpringSpec.ColorGlide, dt, 0.35);
+
+            if (pillWasMoving && _renderPillVisual != null)
+                _renderPillVisual(_pillSpring.X, _state.GlassEnabled);
+
+            if (frostWasMoving && _renderSliderVisual != null)
+                _renderSliderVisual(_frostSpring.X, _state.GlassFrost, _state.GlassEnabled);
+
+            if ((frostWasMoving || colorWasMoving) && _bigFolder != null)
+            {
+                int animFrost = Math.Max(0, Math.Min(100, (int)Math.Round(_frostSpring.X)));
+                _bigFolder.Update(AnimatedFolderColor(), _state.GlassEnabled, animFrost, _state.DynamicEnabled);
+            }
+
+            return pillStill || frostStill || rStill || gStill || bStill;
         }
 
         public Task<string> HandlePipeJsonAsync(string jsonLine)
@@ -251,7 +333,9 @@ namespace FolderColor.Flyout.V1
                 bool dark = _svc.Theme.IsDarkMode();
                 var saved = _svc.Config.LoadFolderStyle(folders);
                 Dictionary<string, bool> recGlass;
-                var recColors = _svc.Config.LoadRecentColors(out recGlass);
+                Dictionary<string, int> recFrost;
+                HashSet<string> recPinned;
+                var recColors = _svc.Config.LoadRecentColors(out recGlass, out recFrost, out recPinned);
 
                 var tcs = new TaskCompletionSource<string>();
                 double startMs = _svc.Clock.NowMs;
@@ -278,6 +362,8 @@ namespace FolderColor.Flyout.V1
                     _pendingSummonAck = tcs;
                     _recentColors = recColors;
                     _recentGlass = recGlass;
+                    _recentFrost = recFrost;
+                    _pinnedColors = recPinned;
                     RebuildRecentSwatches();
 
                     Dispatch(new SummonMsg
@@ -307,6 +393,8 @@ namespace FolderColor.Flyout.V1
         {
             bool dark = _svc.Theme.IsDarkMode();
             var saved = _svc.Config.LoadFolderStyle(folders);
+            _recentColors = _svc.Config.LoadRecentColors(out _recentGlass, out _recentFrost, out _pinnedColors);
+            RebuildRecentSwatches();
             _summonStartMs = _svc.Clock.NowMs;
             Dispatch(new SummonMsg
             {
@@ -329,6 +417,39 @@ namespace FolderColor.Flyout.V1
             if (_exiting) return;
             var res = FlyoutReducer.Reduce(_state, msg);
             _state = res.State;
+
+            bool allowAnim = SpringTicker.AnimationsAllowed;
+            if (msg is SummonMsg)
+            {
+                // Rule A: snap all springs on Summon so popup never slides from a previously edited folder!
+                SnapAllSpringsToState();
+            }
+            else if (msg is SetColorHsvMsg)
+            {
+                // Rule B: 100% instant 1:1 during SV/Hue mouse drag; smooth glide otherwise
+                RetargetColorSprings(CurrentColor(), animate: !(_draggingSv || _draggingHue));
+            }
+            else if (msg is PickRecentColorMsg || msg is PickPresetColorMsg)
+            {
+                RetargetColorSprings(CurrentColor(), animate: true);
+                _pillSpring.Retarget(_state.GlassEnabled ? 1.0 : 0.0, allowAnim);
+                _frostSpring.Retarget(_state.GlassFrost, allowAnim);
+                if (_pillSpring.IsMoving || _frostSpring.IsMoving) _springTicker.Wake();
+            }
+            else if (msg is SetGlassModeMsg)
+            {
+                _pillSpring.Retarget(_state.GlassEnabled ? 1.0 : 0.0, allowAnim);
+                if (_pillSpring.IsMoving) _springTicker.Wake();
+            }
+            else if (msg is SetFrostLevelMsg)
+            {
+                if (_draggingFrost) _frostSpring.Snap(_state.GlassFrost);
+                else
+                {
+                    _frostSpring.Retarget(_state.GlassFrost, allowAnim);
+                    if (_frostSpring.IsMoving) _springTicker.Wake();
+                }
+            }
 
             SyncViewFromState();
             for (int i = 0; i < res.Commands.Count; i++)
@@ -365,6 +486,7 @@ namespace FolderColor.Flyout.V1
             else if (cmd is ShowAndPositionWindowCmd)
             {
                 var c = (ShowAndPositionWindowCmd)cmd;
+                SnapAllSpringsToState();
                 if (c.ThemeChanged)
                     ApplyThemeRefresh(_state.DarkMode);
 
@@ -376,6 +498,8 @@ namespace FolderColor.Flyout.V1
                 IntPtr hwnd = new WindowInteropHelper(this).Handle;
                 if (hwnd != IntPtr.Zero) NativeWin11.SetForegroundWindow(hwnd);
                 Keyboard.Focus(this);
+                if (_renderPillVisual != null) _renderPillVisual(_pillSpring.X, _state.GlassEnabled);
+                if (_renderSliderVisual != null) _renderSliderVisual(_frostSpring.X, _state.GlassFrost, _state.GlassEnabled);
                 UpdateColorVisuals();
             }
             else if (cmd is SendSummonAckCmd)
@@ -395,6 +519,7 @@ namespace FolderColor.Flyout.V1
             }
             else if (cmd is HideWindowToWarmCmd)
             {
+                if (_springTicker != null) _springTicker.Stop();
                 _activeIdleTimer.Stop();
                 _armDismissTimer.Stop();
                 if (_optionsPopup != null && _optionsPopup.IsOpen) _optionsPopup.IsOpen = false;
@@ -424,6 +549,7 @@ namespace FolderColor.Flyout.V1
             else if (cmd is ExitProcessCmd)
             {
                 _exiting = true;
+                if (_springTicker != null) _springTicker.Dispose();
                 if (_pendingSummonAck != null && !_pendingSummonAck.Task.IsCompleted)
                 {
                     _pendingSummonAck.TrySetResult("{\"v\":1,\"id\":" + MiniJson.Escape(_pendingSummonId ?? "0") +
@@ -491,8 +617,8 @@ namespace FolderColor.Flyout.V1
             if (_previewFolderName != null) _previewFolderName.Text = disp;
             if (_thumbChipText != null) _thumbChipText.Text = _state.DynamicEnabled ? "Files: On" : "Files: Off";
             if (_formatBtn != null) _formatBtn.Content = _state.RgbMode ? "RGB \u21C5" : "Hex \u21C5";
-            if (_setPillVisual != null) _setPillVisual(_state.GlassEnabled);
-            if (_syncSlider != null) _syncSlider(_state.GlassFrost, _state.GlassEnabled);
+            if (_renderPillVisual != null) _renderPillVisual(_pillSpring.X, _state.GlassEnabled);
+            if (_renderSliderVisual != null) _renderSliderVisual(_frostSpring.X, _state.GlassFrost, _state.GlassEnabled);
             if (_optionsPopup != null && _optionsPopup.IsOpen != _state.OptionsMenuOpen)
                 _optionsPopup.IsOpen = _state.OptionsMenuOpen;
             if (_applyBtn != null && _state.Phase == HostPhase.Visible)
@@ -518,10 +644,13 @@ namespace FolderColor.Flyout.V1
             if (_optionsBtn != null) { _optionsBtn.Background = _tokens.ControlBg; _optionsBtn.Foreground = _tokens.TextPrimary; _optionsBtn.BorderBrush = _tokens.BorderSubtle; }
             if (_closeBtn != null) { _closeBtn.Background = _tokens.ControlBg; _closeBtn.Foreground = _tokens.TextPrimary; _closeBtn.BorderBrush = _tokens.BorderSubtle; }
             if (_formatBtn != null) { _formatBtn.Background = _tokens.ControlBg; _formatBtn.Foreground = _tokens.TextPrimary; _formatBtn.BorderBrush = _tokens.BorderSubtle; }
+            if (_eyedropperBtn != null) { _eyedropperBtn.Background = _tokens.ControlBg; _eyedropperBtn.BorderBrush = _tokens.BorderSubtle; }
+            if (_eyedropperIcon != null) _eyedropperIcon.Stroke = _tokens.TextPrimary;
             if (_applyBtn != null) { _applyBtn.Background = _tokens.AccentBrush; _applyBtn.Foreground = _tokens.AccentTextBrush; }
             if (_refreshPillTheme != null) _refreshPillTheme();
             if (_refreshSliderTheme != null) _refreshSliderTheme();
             if (_optionsPopBorder != null) { _optionsPopBorder.Background = _tokens.MenuBg; _optionsPopBorder.BorderBrush = _tokens.BorderStrong; }
+            RebuildRecentSwatches();
             NativeWin11.ApplyWin11Acrylic(this, dark, FlyoutTokens.DefaultAcrylicOpacityPct);
         }
 
@@ -666,7 +795,7 @@ namespace FolderColor.Flyout.V1
             var leftDock = new DockPanel();
 
             var bottomLeft = new StackPanel();
-            var seg = MakeSegmentedPill("Solid", "Glass", _state.GlassEnabled, out _setPillVisual, out _refreshPillTheme, isGlass =>
+            var seg = MakeSegmentedPill("Solid", "Glass", _state.GlassEnabled, out _renderPillVisual, out _refreshPillTheme, isGlass =>
             {
                 Dispatch(new SetGlassModeMsg { Glass = isGlass });
             });
@@ -816,6 +945,8 @@ namespace FolderColor.Flyout.V1
             codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
             codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
             codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
+            codeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
 
             _formatBtn = MakeWinUIButton("Hex \u21C5", false, () => Dispatch(new ToggleRgbModeMsg()), 30, 12);
             Grid.SetColumn(_formatBtn, 0);
@@ -845,6 +976,26 @@ namespace FolderColor.Flyout.V1
             _codeWrap.Child = _codeInput;
             Grid.SetColumn(_codeWrap, 2);
             codeRow.Children.Add(_codeWrap);
+
+            _eyedropperBtn = MakeWinUIButton("", false, TriggerScreenEyedropper, 30, 12);
+            _eyedropperBtn.Width = 30;
+            _eyedropperBtn.ToolTip = "Pick color from screen (Eyedropper)";
+            _eyedropperIcon = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse("M 11.8,2.2 C 12.6,3.0 12.6,4.2 11.8,5.0 L 10.2,6.6 L 11.0,7.4 L 9.8,8.6 L 8.9,7.7 L 4.5,12.1 L 2.0,12.8 L 2.7,10.3 L 7.1,5.9 L 6.2,5.0 L 7.4,3.8 L 8.2,4.6 L 9.8,3.0 C 10.6,2.2 11.0,1.4 11.8,2.2 Z"),
+                Stroke = _tokens.TextPrimary,
+                StrokeThickness = 1.25,
+                StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Fill = Brushes.Transparent,
+                Width = 14,
+                Height = 14,
+                Stretch = Stretch.Uniform
+            };
+            _eyedropperBtn.Content = _eyedropperIcon;
+            Grid.SetColumn(_eyedropperBtn, 4);
+            codeRow.Children.Add(_eyedropperBtn);
             right.Children.Add(codeRow);
 
             _glassCard = new Border
@@ -856,7 +1007,11 @@ namespace FolderColor.Flyout.V1
                 Padding = new Thickness(10, 7, 10, 6),
                 Margin = new Thickness(0, 0, 0, 9),
                 Child = MakeGlassSliderRow("Clear  \u2192  Frosted", _state.GlassFrost, _state.GlassEnabled,
-                    out _syncSlider, out _refreshSliderTheme, v => Dispatch(new SetFrostLevelMsg { Frost = v }))
+                    out _renderSliderVisual, out _refreshSliderTheme, (v, isDrag) =>
+                    {
+                        _draggingFrost = isDrag;
+                        Dispatch(new SetFrostLevelMsg { Frost = v });
+                    })
             };
             right.Children.Add(_glassCard);
 
@@ -1109,7 +1264,10 @@ namespace FolderColor.Flyout.V1
             PositionThumbs();
             if (!skipCodeInput) UpdateCodeInputText();
             if (_bigFolder != null)
-                _bigFolder.Update(cur, _state.GlassEnabled, _state.GlassFrost, _state.DynamicEnabled);
+            {
+                int animFrost = Math.Max(0, Math.Min(100, (int)Math.Round(_frostSpring.X)));
+                _bigFolder.Update(AnimatedFolderColor(), _state.GlassEnabled, animFrost, _state.DynamicEnabled);
+            }
             if (_previewMeta != null)
             {
                 _previewMeta.Text = _state.GlassEnabled
@@ -1147,60 +1305,196 @@ namespace FolderColor.Flyout.V1
                     ColorMath.RgbToHsv(parsed.R, parsed.G, parsed.B, out h, out s, out v);
                     var res = FlyoutReducer.Reduce(_state, new SetColorHsvMsg { Hue = h, Sat = s, Val = v });
                     _state = res.State;
+                    RetargetColorSprings(parsed, animate: true);
                     UpdateColorVisuals(skipCodeInput: true);
                 }
                 finally { _updatingInputs = false; }
             }
         }
 
+        private void TriggerScreenEyedropper()
+        {
+            if (_optionsPopup != null && _optionsPopup.IsOpen)
+                _optionsPopup.IsOpen = false;
+            _inModalDialog = true;
+            Color? picked = null;
+            try
+            {
+                picked = ScreenEyedropperWindow.Pick(this);
+            }
+            finally
+            {
+                _inModalDialog = false;
+            }
+            if (picked.HasValue)
+            {
+                double h, s, v;
+                ColorMath.RgbToHsv(picked.Value.R, picked.Value.G, picked.Value.B, out h, out s, out v);
+                Dispatch(new SetColorHsvMsg { Hue = h, Sat = s, Val = v });
+            }
+            try { Activate(); Focus(); } catch { }
+            ResetActiveTimerIfVisible();
+        }
+
         private void RebuildRecentSwatches()
         {
             if (_recentPanel == null) return;
             _recentPanel.Children.Clear();
-            const double size = 24.0;
-            foreach (string hex in _recentColors.Take(4))
+            const double size = 20.0;
+            const double outerSize = 26.0;
+            foreach (string hex in _recentColors.Take(8))
             {
                 Color c;
                 if (!ColorMath.TryParseHex(hex, out c)) continue;
-                string hCopy = hex;
+                string hCopy = hex.ToUpperInvariant();
                 bool recIsGlass = false;
                 _recentGlass.TryGetValue(hCopy, out recIsGlass);
+                int savedFrost;
+                bool hasFrost = _recentFrost.TryGetValue(hCopy, out savedFrost);
+                bool isPinned = _pinnedColors.Contains(hCopy);
+
+                var tip = hCopy;
+                if (recIsGlass) tip += hasFrost ? string.Format(" (Glass {0}%)", savedFrost) : " (Glass)";
+                if (isPinned) tip += " \u2022 Pinned";
+                tip += " (Right-click to manage)";
+
+                var swatchGrid = new Grid { Width = outerSize - 3, Height = outerSize - 3 };
+                swatchGrid.Children.Add(new Ellipse
+                {
+                    Width = size, Height = size,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Fill = ColorMath.FrozenSolid(recIsGlass ? Color.FromArgb(0xB8, c.R, c.G, c.B) : c),
+                    Stroke = ColorMath.FrozenSolid(recIsGlass ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(55, 255, 255, 255)),
+                    StrokeThickness = recIsGlass ? 1.4 : 1.0
+                });
+
+                if (isPinned)
+                {
+                    swatchGrid.Children.Add(new Ellipse
+                    {
+                        Width = 6, Height = 6,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(0, 0, 0, 0),
+                        Fill = _tokens.AccentBrush,
+                        Stroke = ColorMath.FrozenSolid(_tokens.Dark ? Color.FromRgb(0x1E, 0x1E, 0x22) : Colors.White),
+                        StrokeThickness = 1.0,
+                        IsHitTestVisible = false
+                    });
+                }
+
+                Brush restBorder = isPinned ? _tokens.AccentBrush : Brushes.Transparent;
                 var outer = new Border
                 {
-                    Width = size + 6, Height = size + 6, CornerRadius = new CornerRadius((size + 6) / 2.0),
-                    BorderBrush = Brushes.Transparent, BorderThickness = new Thickness(1.5),
-                    Margin = new Thickness(0, 0, 8, 0), Cursor = Cursors.Hand,
-                    ToolTip = recIsGlass ? (hCopy + " (Glass)") : hCopy,
-                    Child = new Ellipse
-                    {
-                        Width = size, Height = size,
-                        Fill = ColorMath.FrozenSolid(recIsGlass ? Color.FromArgb(0xB8, c.R, c.G, c.B) : c),
-                        Stroke = ColorMath.FrozenSolid(recIsGlass ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(45, 255, 255, 255)),
-                        StrokeThickness = recIsGlass ? 1.5 : 1
-                    }
+                    Width = outerSize, Height = outerSize, CornerRadius = new CornerRadius(outerSize / 2.0),
+                    BorderBrush = restBorder, BorderThickness = new Thickness(1.5),
+                    Margin = new Thickness(0, 0, 4, 0), Cursor = Cursors.Hand,
+                    ToolTip = tip,
+                    Child = swatchGrid
                 };
-                outer.MouseEnter += (s, e) => outer.BorderBrush = _tokens.AccentBrush;
-                outer.MouseLeave += (s, e) => outer.BorderBrush = Brushes.Transparent;
+
+                var ctxMenu = new ContextMenu
+                {
+                    Background = _tokens.MenuBg,
+                    BorderBrush = _tokens.BorderStrong,
+                    BorderThickness = new Thickness(1),
+                    Foreground = _tokens.TextPrimary
+                };
+                var miPin = new MenuItem
+                {
+                    Header = isPinned ? "Unpin color" : "Pin to front",
+                    Foreground = _tokens.TextPrimary,
+                    Background = Brushes.Transparent
+                };
+                miPin.Click += (s, e) => TogglePinRecentLocal(hCopy);
+                var miRem = new MenuItem
+                {
+                    Header = "Remove",
+                    Foreground = _tokens.TextPrimary,
+                    Background = Brushes.Transparent
+                };
+                miRem.Click += (s, e) => RemoveRecentLocal(hCopy);
+                ctxMenu.Items.Add(miPin);
+                ctxMenu.Items.Add(miRem);
+                ctxMenu.Opened += (s, e) => { _inModalDialog = true; };
+                ctxMenu.Closed += (s, e) => { _inModalDialog = false; ResetActiveTimerIfVisible(); };
+                outer.ContextMenu = ctxMenu;
+
+                outer.MouseEnter += (s, e) => outer.BorderBrush = isPinned ? Brushes.White : _tokens.AccentBrush;
+                outer.MouseLeave += (s, e) => outer.BorderBrush = restBorder;
                 outer.MouseLeftButtonUp += (s, e) =>
                 {
                     double h, sv, v;
                     ColorMath.RgbToHsv(c.R, c.G, c.B, out h, out sv, out v);
                     bool savedGlass;
                     bool? gOpt = _recentGlass.TryGetValue(hCopy, out savedGlass) ? (bool?)savedGlass : null;
-                    Dispatch(new PickRecentColorMsg { Hue = h, Sat = sv, Val = v, Glass = gOpt });
+                    int rf;
+                    int? fOpt = _recentFrost.TryGetValue(hCopy, out rf) ? (int?)rf : null;
+                    Dispatch(new PickRecentColorMsg { Hue = h, Sat = sv, Val = v, Glass = gOpt, Frost = fOpt });
                 };
                 _recentPanel.Children.Add(outer);
             }
+        }
+
+        private void TogglePinRecentLocal(string hex)
+        {
+            hex = hex.Trim().ToUpperInvariant();
+            if (!hex.StartsWith("#")) hex = "#" + hex;
+
+            var pinnedList = _recentColors.Where(x => _pinnedColors.Contains(x)).ToList();
+            if (_pinnedColors.Contains(hex))
+            {
+                _pinnedColors.Remove(hex);
+                pinnedList.RemoveAll(x => string.Equals(x, hex, StringComparison.OrdinalIgnoreCase));
+            }
+            else
+            {
+                pinnedList.RemoveAll(x => string.Equals(x, hex, StringComparison.OrdinalIgnoreCase));
+                pinnedList.Insert(0, hex);
+                if (pinnedList.Count > 4) pinnedList = pinnedList.Take(4).ToList();
+                _pinnedColors = new HashSet<string>(pinnedList, StringComparer.OrdinalIgnoreCase);
+            }
+
+            var unpinned = _recentColors.Where(x => !_pinnedColors.Contains(x)).ToList();
+            if (!_pinnedColors.Contains(hex) && !unpinned.Any(x => string.Equals(x, hex, StringComparison.OrdinalIgnoreCase)))
+                unpinned.Insert(0, hex);
+
+            var merged = new List<string>(pinnedList);
+            merged.AddRange(unpinned);
+            _recentColors = merged.Take(8).ToList();
+            RebuildRecentSwatches();
+            _svc.Worker.PinRecentAsync(hex);
+        }
+
+        private void RemoveRecentLocal(string hex)
+        {
+            hex = hex.Trim().ToUpperInvariant();
+            if (!hex.StartsWith("#")) hex = "#" + hex;
+            _recentColors.RemoveAll(x => string.Equals(x, hex, StringComparison.OrdinalIgnoreCase));
+            _pinnedColors.Remove(hex);
+            _recentGlass.Remove(hex);
+            _recentFrost.Remove(hex);
+            RebuildRecentSwatches();
+            _svc.Worker.RemoveRecentAsync(hex);
         }
 
         private void PushRecentColor(string hex)
         {
             hex = hex.Trim().ToUpperInvariant();
             if (!hex.StartsWith("#")) hex = "#" + hex;
-            _recentColors.RemoveAll(x => string.Equals(x, hex, StringComparison.OrdinalIgnoreCase));
-            _recentColors.Insert(0, hex);
-            if (_recentColors.Count > 4) _recentColors = _recentColors.Take(4).ToList();
+            var pinnedList = _recentColors.Where(x => _pinnedColors.Contains(x)).Take(4).ToList();
+            var pinnedSet = new HashSet<string>(pinnedList, StringComparer.OrdinalIgnoreCase);
+            var unpinned = _recentColors
+                .Where(x => !pinnedSet.Contains(x) && !string.Equals(x, hex, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (!pinnedSet.Contains(hex))
+                unpinned.Insert(0, hex);
+            var merged = new List<string>(pinnedList);
+            merged.AddRange(unpinned);
+            _recentColors = merged.Take(8).ToList();
             _recentGlass[hex] = _state.GlassEnabled;
+            _recentFrost[hex] = _state.GlassFrost;
         }
 
         private void TriggerApply()
@@ -1279,58 +1573,102 @@ namespace FolderColor.Flyout.V1
             return btn;
         }
 
-        private Border MakeSegmentedPill(string leftText, string rightText, bool initialRight, out Action<bool> setRight, out Action refreshTheme, Action<bool> onChanged)
+        private Border MakeSegmentedPill(string leftText, string rightText, bool initialRight, out Action<double, bool> renderVisual, out Action refreshTheme, Action<bool> onChanged)
         {
             bool curRight = initialRight;
+            double curPos = initialRight ? 1.0 : 0.0;
             var outer = new Border
             {
                 Background = _tokens.PillTrackBg, BorderBrush = _tokens.BorderSubtle, BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(7), Padding = new Thickness(2.5), Height = 30
             };
+            var host = new Grid { ClipToBounds = true };
+
+            // Single sliding active pill indicator driven by SnappyPill spring
+            var pillTranslate = new TranslateTransform(0, 0);
+            var activePill = new Border
+            {
+                Background = _tokens.PillActiveBg,
+                CornerRadius = new CornerRadius(5),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                IsHitTestVisible = false,
+                RenderTransform = pillTranslate
+            };
+            host.Children.Add(activePill);
+
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-            var bLeft = new Border { CornerRadius = new CornerRadius(5), Cursor = Cursors.Hand };
+            var bLeft = new Border { CornerRadius = new CornerRadius(5), Background = Brushes.Transparent, Cursor = Cursors.Hand };
             var lblLeft = new TextBlock { Text = leftText, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             bLeft.Child = lblLeft;
             Grid.SetColumn(bLeft, 0);
 
-            var bRight = new Border { CornerRadius = new CornerRadius(5), Cursor = Cursors.Hand };
+            var bRight = new Border { CornerRadius = new CornerRadius(5), Background = Brushes.Transparent, Cursor = Cursors.Hand };
             var lblRight = new TextBlock { Text = rightText, FontSize = 11.5, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             bRight.Child = lblRight;
             Grid.SetColumn(bRight, 1);
 
             grid.Children.Add(bLeft); grid.Children.Add(bRight);
-            outer.Child = grid;
+            host.Children.Add(grid);
+            outer.Child = host;
 
-            Action<bool> applyVisual = isRight =>
+            Action<double, bool> applyVisual = (pos, isRight) =>
             {
+                curPos = pos;
                 curRight = isRight;
                 outer.Background = _tokens.PillTrackBg;
                 outer.BorderBrush = _tokens.BorderSubtle;
-                bLeft.Background = isRight ? Brushes.Transparent : _tokens.PillActiveBg;
+                activePill.Background = _tokens.PillActiveBg;
+                double halfW = host.ActualWidth / 2.0;
+                if (halfW > 0)
+                {
+                    activePill.Width = halfW;
+                    pillTranslate.X = Math.Max(-0.08, Math.Min(1.08, pos)) * halfW;
+                }
+                bLeft.Background = Brushes.Transparent;
+                bRight.Background = Brushes.Transparent;
                 lblLeft.Foreground = isRight ? _tokens.TextSecondary : _tokens.TextPrimary;
-                bRight.Background = isRight ? _tokens.PillActiveBg : Brushes.Transparent;
                 lblRight.Foreground = isRight ? _tokens.TextPrimary : _tokens.TextSecondary;
             };
-            applyVisual(initialRight);
-            setRight = applyVisual;
-            refreshTheme = () => applyVisual(curRight);
+            host.SizeChanged += (s, e) => applyVisual(curPos, curRight);
+            applyVisual(curPos, initialRight);
+            renderVisual = applyVisual;
+            refreshTheme = () => applyVisual(curPos, curRight);
 
             bLeft.MouseEnter += (s, e) => { if (curRight) bLeft.Background = _tokens.PillHoverBg; };
-            bLeft.MouseLeave += (s, e) => { if (curRight) bLeft.Background = Brushes.Transparent; };
+            bLeft.MouseLeave += (s, e) => { bLeft.Background = Brushes.Transparent; };
             bRight.MouseEnter += (s, e) => { if (!curRight) bRight.Background = _tokens.PillHoverBg; };
-            bRight.MouseLeave += (s, e) => { if (!curRight) bRight.Background = Brushes.Transparent; };
+            bRight.MouseLeave += (s, e) => { bRight.Background = Brushes.Transparent; };
 
-            bLeft.MouseLeftButtonUp += (s, e) => { if (!curRight) return; applyVisual(false); onChanged(false); };
-            bRight.MouseLeftButtonUp += (s, e) => { if (curRight) return; applyVisual(true); onChanged(true); };
+            bLeft.MouseLeftButtonUp += (s, e) => { if (!curRight) return; onChanged(false); };
+            bRight.MouseLeftButtonUp += (s, e) => { if (curRight) return; onChanged(true); };
             return outer;
         }
 
-        private UIElement MakeGlassSliderRow(string label, int initialVal, bool initialEnabled, out Action<int, bool> syncSlider, out Action refreshTheme, Action<int> onChanged)
+        private static double FrostToTrackFraction(double frost)
+        {
+            var levels = FrostScale.Levels;
+            if (frost <= levels[0]) return 0.0;
+            int last = levels.Length - 1;
+            if (frost >= levels[last]) return 1.0;
+            for (int i = 0; i < last; i++)
+            {
+                if (frost <= levels[i + 1])
+                {
+                    double seg = (frost - levels[i]) / Math.Max(1.0, (double)(levels[i + 1] - levels[i]));
+                    return (i + seg) / (double)last;
+                }
+            }
+            return 1.0;
+        }
+
+        private UIElement MakeGlassSliderRow(string label, int initialVal, bool initialEnabled, out Action<double, int, bool> renderVisual, out Action refreshTheme, Action<int, bool> onChanged)
         {
             int curIdx = FrostScale.IndexOf(initialVal);
+            double curAnimFrost = FrostScale.Levels[curIdx];
             bool isEnabled = initialEnabled;
             var container = new StackPanel();
             var top = new DockPanel { Margin = new Thickness(0, 0, 0, 3) };
@@ -1366,7 +1704,10 @@ namespace FolderColor.Flyout.V1
 
             trackGrid.Children.Add(bgTrack); trackGrid.Children.Add(fillTrack); trackGrid.Children.Add(dotsCanvas);
 
-            bool dragging = false;
+            bool pointerDown = false;
+            Point downPt = new Point();
+            bool activeDrag = false;
+
             Action updateVisual = () =>
             {
                 valLbl.Text = FrostScale.Levels[curIdx] + "%";
@@ -1384,36 +1725,62 @@ namespace FolderColor.Flyout.V1
                 double w = trackGrid.ActualWidth, h = trackGrid.ActualHeight;
                 if (w <= 20) return;
                 double left = 8.5, usable = w - 17.0;
-                double frac = curIdx / (double)(FrostScale.Levels.Length - 1);
+                double frac = FrostToTrackFraction(curAnimFrost);
                 fillTrack.Width = Math.Max(0, frac * usable);
                 for (int i = 0; i < FrostScale.Levels.Length; i++)
                 {
-                    double x = left + (i / (double)(FrostScale.Levels.Length - 1)) * usable;
+                    double dotFrac = i / (double)(FrostScale.Levels.Length - 1);
+                    double x = left + dotFrac * usable;
                     Canvas.SetLeft(dots[i], x - 1.75);
                     Canvas.SetTop(dots[i], (h - 3.5) / 2.0);
-                    dots[i].Fill = (isEnabled && i <= curIdx) ? _tokens.DotOn : _tokens.DotOff;
+                    dots[i].Fill = (isEnabled && dotFrac <= frac + 0.001) ? _tokens.DotOn : _tokens.DotOff;
                 }
                 Canvas.SetLeft(thumbOuter, left + frac * usable - 8.5);
                 Canvas.SetTop(thumbOuter, (h - 17.0) / 2.0);
             };
 
-            syncSlider = (val, en) => { curIdx = FrostScale.IndexOf(val); isEnabled = en; updateVisual(); };
+            renderVisual = (animFrost, targetVal, en) =>
+            {
+                curAnimFrost = animFrost;
+                curIdx = FrostScale.IndexOf(targetVal);
+                isEnabled = en;
+                updateVisual();
+            };
             refreshTheme = updateVisual;
 
-            Action<Point> applyPt = pt =>
+            Action<Point, bool> applyPt = (pt, isDrag) =>
             {
                 if (!isEnabled) return;
                 double usable = Math.Max(1.0, trackGrid.ActualWidth - 17.0);
                 double frac = Math.Max(0.0, Math.Min(1.0, (pt.X - 8.5) / usable));
                 int idx = (int)Math.Round(frac * (FrostScale.Levels.Length - 1));
-                if (idx != curIdx) { curIdx = idx; updateVisual(); onChanged(FrostScale.Levels[curIdx]); }
+                if (idx != curIdx)
+                {
+                    curIdx = idx;
+                    onChanged(FrostScale.Levels[curIdx], isDrag);
+                }
             };
 
             trackGrid.SizeChanged += (s, e) => updateVisual();
-            trackGrid.MouseLeftButtonDown += (s, e) => { if (!isEnabled) return; dragging = true; trackGrid.CaptureMouse(); applyPt(e.GetPosition(trackGrid)); };
-            trackGrid.MouseMove += (s, e) => { if (dragging) applyPt(e.GetPosition(trackGrid)); };
-            trackGrid.MouseLeftButtonUp += (s, e) => { dragging = false; trackGrid.ReleaseMouseCapture(); };
-            trackGrid.LostMouseCapture += (s, e) => { dragging = false; };
+            trackGrid.MouseLeftButtonDown += (s, e) =>
+            {
+                if (!isEnabled) return;
+                pointerDown = true;
+                activeDrag = false;
+                downPt = e.GetPosition(trackGrid);
+                trackGrid.CaptureMouse();
+                // Discrete click glides smoothly via FrostSlider spring
+                applyPt(downPt, false);
+            };
+            trackGrid.MouseMove += (s, e) =>
+            {
+                if (!pointerDown) return;
+                Point pt = e.GetPosition(trackGrid);
+                if (!activeDrag && Math.Abs(pt.X - downPt.X) >= 3.0) activeDrag = true;
+                if (activeDrag) applyPt(pt, true);
+            };
+            trackGrid.MouseLeftButtonUp += (s, e) => { pointerDown = false; activeDrag = false; _draggingFrost = false; trackGrid.ReleaseMouseCapture(); };
+            trackGrid.LostMouseCapture += (s, e) => { pointerDown = false; activeDrag = false; _draggingFrost = false; };
             updateVisual();
 
             container.Children.Add(trackGrid);
