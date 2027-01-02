@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production Service Interfaces & Live Implementations
+// Folder Color v2.4.0.0 — Production Service Interfaces & Live Implementations
 // Blood-inspired needs/provide boundaries + single-flight atomic Store staging + MSIX-breakaway warm stdio Python worker.
 
 using System;
@@ -37,6 +37,10 @@ namespace FolderColor.Flyout.V1
     {
         FolderSavedStyle LoadFolderStyle(IReadOnlyList<string> folders);
         List<string> LoadRecentColors(out Dictionary<string, bool> recentGlass);
+        List<string> LoadRecentColors(
+            out Dictionary<string, bool> recentGlass,
+            out Dictionary<string, int> recentFrost,
+            out HashSet<string> pinnedColors);
     }
     public interface IStagingService
     {
@@ -50,6 +54,8 @@ namespace FolderColor.Flyout.V1
             int seq, string verb, IReadOnlyList<string> folders,
             string hexColor, bool dynamic, bool glass, int frost, CancellationToken ct);
         void SaveRecentAsync(string hexColor, bool glass, int frost);
+        void PinRecentAsync(string hexColor);
+        void RemoveRecentAsync(string hexColor);
         void RunBackgroundPython(string scriptRelPath, string args, bool windowless);
         void Stop();
     }
@@ -205,44 +211,86 @@ namespace FolderColor.Flyout.V1
     public sealed class LiveConfigService : IConfigService
     {
         private readonly string _dataDir;
-        private static readonly Dictionary<string, string> PresetSlugToHex = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            { "purple",     "#A569D7" }, { "green",      "#7CD088" }, { "pink",       "#FFABA5" },
-            { "red",        "#E84434" }, { "light_blue", "#86C8F8" }, { "orange",     "#EE700E" },
-            { "teal",       "#78CFCC" }, { "grey",       "#B8C0C4" }, { "yellow",     "#FFDA72" },
-            { "dark_blue",  "#307ADE" }, { "indigo",     "#6066D8" }, { "magenta",    "#DE4698" },
-            { "dark_green", "#2A925A" }, { "brown",      "#AA724A" }, { "charcoal",   "#545A64" }
-        };
 
         public LiveConfigService(string dataDir) { _dataDir = dataDir; }
 
         public List<string> LoadRecentColors(out Dictionary<string, bool> recentGlass)
         {
+            Dictionary<string, int> dummyFrost;
+            HashSet<string> dummyPinned;
+            return LoadRecentColors(out recentGlass, out dummyFrost, out dummyPinned);
+        }
+
+        public List<string> LoadRecentColors(
+            out Dictionary<string, bool> recentGlass,
+            out Dictionary<string, int> recentFrost,
+            out HashSet<string> pinnedColors)
+        {
             var result = new List<string> { "#4F46E5", "#A569D7", "#7CD088", "#EE700E" };
             recentGlass = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            recentFrost = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            pinnedColors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string cfgPath = Path.Combine(_dataDir, "config.json");
             if (!File.Exists(cfgPath)) return result;
             try
             {
                 var root = MiniJson.Parse(File.ReadAllText(cfgPath, Encoding.UTF8)) as Dictionary<string, object>;
                 if (root == null) return result;
+
+                var pinnedOrder = new List<string>();
+                object pcObj;
+                if (root.TryGetValue("pinned_colors", out pcObj) && pcObj is List<object>)
+                {
+                    foreach (object item in (List<object>)pcObj)
+                    {
+                        string hx = item as string;
+                        if (!string.IsNullOrEmpty(hx) && hx.Length == 7 && hx[0] == '#')
+                        {
+                            string u = hx.ToUpperInvariant();
+                            if (pinnedColors.Add(u) && pinnedOrder.Count < 4)
+                                pinnedOrder.Add(u);
+                        }
+                    }
+                }
+
                 object rcObj;
                 if (root.TryGetValue("recent_colors", out rcObj) && rcObj is List<object>)
                 {
-                    var found = new List<string>();
+                    var unpinned = new List<string>();
+                    var seen = new HashSet<string>(pinnedOrder, StringComparer.OrdinalIgnoreCase);
                     foreach (object item in (List<object>)rcObj)
                     {
                         string hx = item as string;
                         if (!string.IsNullOrEmpty(hx) && hx.Length == 7 && hx[0] == '#')
-                            found.Add(hx.ToUpperInvariant());
+                        {
+                            string u = hx.ToUpperInvariant();
+                            if (seen.Add(u)) unpinned.Add(u);
+                        }
                     }
-                    if (found.Count > 0) result = found.Take(4).ToList();
+                    var merged = new List<string>(pinnedOrder);
+                    merged.AddRange(unpinned);
+                    if (merged.Count > 0) result = merged.Take(8).ToList();
                 }
+                else if (pinnedOrder.Count > 0)
+                {
+                    var merged = new List<string>(pinnedOrder);
+                    foreach (string d in result)
+                        if (!pinnedColors.Contains(d)) merged.Add(d);
+                    result = merged.Take(8).ToList();
+                }
+
                 object rgObj;
                 if (root.TryGetValue("recent_glass", out rgObj) && rgObj is Dictionary<string, object>)
                 {
                     foreach (var kv in (Dictionary<string, object>)rgObj)
                         if (kv.Value is bool) recentGlass[kv.Key.ToUpperInvariant()] = (bool)kv.Value;
+                }
+
+                object rfObj;
+                if (root.TryGetValue("recent_frost", out rfObj) && rfObj is Dictionary<string, object>)
+                {
+                    foreach (var kv in (Dictionary<string, object>)rfObj)
+                        if (kv.Value is double) recentFrost[kv.Key.ToUpperInvariant()] = FrostScale.Snap((int)Math.Round((double)kv.Value));
                 }
             }
             catch { }
@@ -295,8 +343,8 @@ namespace FolderColor.Flyout.V1
                         string hexToLoad = null;
                         if (colKey.StartsWith("custom_", StringComparison.OrdinalIgnoreCase))
                             hexToLoad = "#" + colKey.Substring(7);
-                        else if (PresetSlugToHex.ContainsKey(colKey))
-                            hexToLoad = PresetSlugToHex[colKey];
+                        else if (GeneratedPalette.PresetSlugToHex.ContainsKey(colKey))
+                            hexToLoad = GeneratedPalette.PresetSlugToHex[colKey];
                         Color c;
                         if (!string.IsNullOrEmpty(hexToLoad) && ColorMath.TryParseHex(hexToLoad, out c))
                             ColorMath.RgbToHsv(c.R, c.G, c.B, out style.Hue, out style.Sat, out style.Val);
@@ -630,7 +678,51 @@ namespace FolderColor.Flyout.V1
                 if (!SendLine(req))
                 {
                     string engEsc = PySingleQuoteEsc(Path.Combine(_execRoot, "engine"));
-                    string py = "import sys; sys.path.insert(0, '" + engEsc + "'); from state import add_recent_color; from palette import get_color; from generate_icons import ensure_color_assets; add_recent_color('" + PySingleQuoteEsc(hexColor) + "', 4, glass=" + (glass ? "True" : "False") + "); ensure_color_assets(get_color('" + PySingleQuoteEsc(hexColor) + "'), glass=" + (glass ? "True" : "False") + ", glass_blur=" + frost + ", need_open_layers=False)";
+                    string py = "import sys; sys.path.insert(0, '" + engEsc + "'); from state import add_recent_color; from palette import get_color; from generate_icons import ensure_color_assets; add_recent_color('" + PySingleQuoteEsc(hexColor) + "', 8, glass=" + (glass ? "True" : "False") + ", frost=" + frost + "); ensure_color_assets(get_color('" + PySingleQuoteEsc(hexColor) + "'), glass=" + (glass ? "True" : "False") + ", glass_blur=" + frost + ", need_open_layers=False)";
+                    RunPythonInternal(ResolvePython(false), "-c " + UnpackagedLauncher.Quote(py), true);
+                }
+            });
+        }
+
+        public void PinRecentAsync(string hexColor)
+        {
+            Task.Run(async () =>
+            {
+                if (!_staging.IsStaged)
+                    await _staging.EnsureStagedAsync(CancellationToken.None).ConfigureAwait(false);
+
+                Task waitBoot = null;
+                lock (_lock) { if (_workerProc == null) waitBoot = _startingTask; }
+                if (waitBoot != null && !waitBoot.IsCompleted)
+                    await Task.WhenAny(waitBoot, Task.Delay(1500)).ConfigureAwait(false);
+
+                string req = string.Format("{{\"v\":1,\"cmd\":\"pin_recent\",\"color\":{0}}}", MiniJson.Escape(hexColor));
+                if (!SendLine(req))
+                {
+                    string engEsc = PySingleQuoteEsc(Path.Combine(_execRoot, "engine"));
+                    string py = "import sys; sys.path.insert(0, '" + engEsc + "'); from state import toggle_pin_recent_color; toggle_pin_recent_color('" + PySingleQuoteEsc(hexColor) + "')";
+                    RunPythonInternal(ResolvePython(false), "-c " + UnpackagedLauncher.Quote(py), true);
+                }
+            });
+        }
+
+        public void RemoveRecentAsync(string hexColor)
+        {
+            Task.Run(async () =>
+            {
+                if (!_staging.IsStaged)
+                    await _staging.EnsureStagedAsync(CancellationToken.None).ConfigureAwait(false);
+
+                Task waitBoot = null;
+                lock (_lock) { if (_workerProc == null) waitBoot = _startingTask; }
+                if (waitBoot != null && !waitBoot.IsCompleted)
+                    await Task.WhenAny(waitBoot, Task.Delay(1500)).ConfigureAwait(false);
+
+                string req = string.Format("{{\"v\":1,\"cmd\":\"remove_recent\",\"color\":{0}}}", MiniJson.Escape(hexColor));
+                if (!SendLine(req))
+                {
+                    string engEsc = PySingleQuoteEsc(Path.Combine(_execRoot, "engine"));
+                    string py = "import sys; sys.path.insert(0, '" + engEsc + "'); from state import remove_recent_color; remove_recent_color('" + PySingleQuoteEsc(hexColor) + "')";
                     RunPythonInternal(ResolvePython(false), "-c " + UnpackagedLauncher.Quote(py), true);
                 }
             });
