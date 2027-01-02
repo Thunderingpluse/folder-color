@@ -19,13 +19,17 @@ import math
 import os
 import shutil
 import sys
+import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     import numpy as np
     from PIL import Image
 
+from cache_store import LAYER_LRU, RENDER_SCHEMA_VERSION
 from palette import PALETTE, FolderColor
 from state import DATA_DIR
 
@@ -389,11 +393,54 @@ def render_folder_family(
     return closed_512, open_back_512, open_front_512
 
 
+def _atomic_replace_file(tmp_path: Path, out_path: Path) -> None:
+    """Atomically replace out_path with tmp_path; falls back to lock-safe tombstone swap if Explorer holds it."""
+    last_err: Optional[OSError] = None
+    for attempt in range(5):
+        try:
+            os.replace(str(tmp_path), str(out_path))
+            return
+        except (PermissionError, OSError) as exc:
+            last_err = exc
+            time.sleep(0.015 * (attempt + 1))
+
+    # Lock-safe tombstone fallback (Blood install.ps1 pattern)
+    try:
+        tombstone = out_path.with_name(f".{out_path.name}.old-{time.monotonic_ns() % 1_000_000_000}")
+        os.replace(str(out_path), str(tombstone))
+        os.replace(str(tmp_path), str(out_path))
+        return
+    except OSError:
+        pass
+
+    if last_err is not None:
+        raise last_err
+
+
+def _save_png_atomic(img: Image.Image, out_path: Path, compress_level: int = 1) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.stem}_", suffix=".png.tmp", dir=str(out_path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        img.save(str(tmp_path), format="PNG", compress_level=compress_level)
+        _atomic_replace_file(tmp_path, out_path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def save_multires_ico(img_512: Image.Image, out_path: Path) -> None:
-    """Save a crisp multi-resolution Windows .ico (256 down to 16px, 32-bit RGBA) using fast pyramid downscaling."""
+    """Save a crisp multi-resolution Windows .ico (256 down to 16px, 32-bit RGBA) atomically."""
     _ensure_img_libs()
     # Explicitly import ICO + PNG plugins so Pillow skips scanning 40+ unused format plugins (~75ms saved!)
     from PIL import IcoImagePlugin, PngImagePlugin  # noqa: F401
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+
     img_256 = img_512 if img_512.size == (256, 256) else img_512.resize((256, 256), Image.Resampling.LANCZOS)
     img_128 = img_256.resize((128, 128), Image.Resampling.LANCZOS)
     img_64 = img_128.resize((64, 64), Image.Resampling.LANCZOS)
@@ -401,11 +448,23 @@ def save_multires_ico(img_512: Image.Image, out_path: Path) -> None:
     img_32 = img_64.resize((32, 32), Image.Resampling.LANCZOS)
     img_24 = img_48.resize((24, 24), Image.Resampling.LANCZOS)
     img_16 = img_32.resize((16, 16), Image.Resampling.LANCZOS)
-    img_256.save(
-        str(out_path),
-        format="ICO",
-        append_images=[img_128, img_64, img_48, img_32, img_24, img_16],
-    )
+
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.stem}_", suffix=".ico.tmp", dir=str(out_path.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        img_256.save(
+            str(tmp_path),
+            format="ICO",
+            append_images=[img_128, img_64, img_48, img_32, img_24, img_16],
+        )
+        _atomic_replace_file(tmp_path, out_path)
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def build_sample_doc_icon(size: int = 256) -> Image.Image:
@@ -501,7 +560,7 @@ def get_closed_ico_path(
         return GLASS_ICONS_DIR / f"{color.slug}_{tag}.ico"
     if color.slug.startswith("custom_"):
         return CUSTOM_ICONS_DIR / f"{color.slug}.ico"
-    # In Store WindowsApps mode, copy preset .ico to persistent %LOCALAPPDATA%\FolderColorData\icons\
+    # In Store WindowsApps mode, copy preset .ico to persistent %USERPROFILE%\.FolderColorData\icons\
     # so colored folders stay intact across Microsoft Store version updates!
     bundled = ICONS_DIR / f"{color.name}.ico"
     if DATA_DIR != ROOT_DIR:
@@ -633,33 +692,51 @@ def _load_or_build_geom_cache_512():
     return _FAST_GEOM_CACHE
 
 
-def ensure_color_assets(
+def ensure_color_assets_with_layers(
     color: FolderColor,
     glass: bool = False,
     glass_transparency: int = DEFAULT_GLASS_TRANSPARENCY,
     glass_blur: int = DEFAULT_GLASS_BLUR,
     need_open_layers: bool = True,
     need_closed_ico: bool = True,
-) -> Path:
+) -> Tuple[Path, Optional[Image.Image], Optional[Image.Image]]:
     """
     Ensure closed .ico and/or 512x512 open PNG layers exist for `color` (solid or
-    silky 9-level glass). Only renders the exact layers needed by the caller!
+    silky 9-level glass), returning `(ico_path, back_pil, front_pil)` directly in
+    memory via `LAYER_LRU` — zero PNG write -> Image.open() roundtrip!
     """
     b_pct = snap_glass_level(glass_blur)
     t_pct = 100 - b_pct
     ico_path = get_closed_ico_path(color, glass=glass, glass_transparency=t_pct, glass_blur=b_pct)
     _, back_png, front_png = get_asset_paths(color, glass=glass, glass_transparency=t_pct, glass_blur=b_pct)
 
-    # Closed folders only ever read the .ico (never assets/*_closed.png), saving ~45% disk & ~35ms!
+    layer_key = (RENDER_SCHEMA_VERSION, color.slug.lower(), bool(glass), b_pct)
+    cached_back: Optional[Image.Image] = None
+    cached_front: Optional[Image.Image] = None
+
+    if need_open_layers:
+        cached = LAYER_LRU.get(layer_key)
+        if cached is not None:
+            cached_back, cached_front = cached  # type: ignore[assignment]
+
     need_closed = need_closed_ico and not ico_path.exists()
-    need_open = need_open_layers and not (back_png.exists() and front_png.exists())
-    if not need_closed and not need_open:
-        return ico_path
+    open_files_exist = back_png.exists() and front_png.exists()
+    need_open_render = need_open_layers and cached_back is None and not open_files_exist
+
+    if not need_closed and not need_open_render:
+        if need_open_layers and cached_back is None:
+            _, ImgMod, _, _ = _ensure_img_libs()
+            with ImgMod.open(back_png) as b_im:
+                cached_back = b_im.convert("RGBA")
+            with ImgMod.open(front_png) as f_im:
+                cached_front = f_im.convert("RGBA")
+            LAYER_LRU.put(layer_key, (cached_back, cached_front))
+        return ico_path, cached_back, cached_front
 
     np, _, _, _ = _ensure_img_libs()
     if need_closed:
         ico_path.parent.mkdir(parents=True, exist_ok=True)
-    if need_open:
+    if need_open_render:
         back_png.parent.mkdir(parents=True, exist_ok=True)
 
     (
@@ -670,7 +747,7 @@ def ensure_color_assets(
     zeros3 = np.zeros((512, 512, 3), dtype=np.float32)
     osh = np.concatenate([zeros3, osh_a[..., None]], axis=-1)
     csh = np.concatenate([zeros3, csh_a[..., None]], axis=-1) if need_closed else None
-    opsh = np.concatenate([zeros3, opsh_a[..., None]], axis=-1) if need_open else None
+    opsh = np.concatenate([zeros3, opsh_a[..., None]], axis=-1) if need_open_render else None
 
     if not glass:
         def _render_flap_fast(mask, y_curve, y_min_frac, seam_shadow):
@@ -708,7 +785,7 @@ def ensure_color_assets(
             closed_512 = rgba_float_to_pil(alpha_composite(back_with_shadow, closed_flap))
             save_multires_ico(closed_512, ico_path)
 
-        if need_open:
+        if need_open_render:
             y_in0 = fy0 + 0.178 * fh
             y_in1 = fy1 - 0.06 * fh
             t_in = (yy_s - y_in0) / max(1.0, (y_in1 - y_in0))
@@ -722,8 +799,10 @@ def ensure_color_assets(
             open_front_full[..., 3] = np.where(om > 0.01, open_front_full[..., 3], open_front_full[..., 3] * bm)
             open_front_512 = rgba_float_to_pil(open_front_full)
 
-            open_back_512.save(back_png, compress_level=1)
-            open_front_512.save(front_png, compress_level=1)
+            _save_png_atomic(open_back_512, back_png, compress_level=1)
+            _save_png_atomic(open_front_512, front_png, compress_level=1)
+            cached_back, cached_front = open_back_512, open_front_512
+            LAYER_LRU.put(layer_key, (cached_back, cached_front))
     else:
         # === 100% GRAIN-FREE SILKY-SMOOTH LIQUID GLASS (9 Levels: 0% Clear -> 100% Silky Frosted) ===
         # Zero noise/grain. Smooth progressive milky-tinted glass veil + crisp Samsung One UI
@@ -754,7 +833,7 @@ def ensure_color_assets(
         back_rgb = back_rgb * (1.0 - bm_rim[..., None] * 0.76) + glass_rim_tint * (bm_rim[..., None] * 0.76)
 
         back_with_shadow = None
-        if need_open:
+        if need_open_render:
             back_alpha_open = bm * np.clip(back_tab_a - 0.04 * t_back + bm_rim * 0.48, 0.0, 0.96)
             back_with_shadow = alpha_composite(glass_outer_shadow, np.concatenate([back_rgb, back_alpha_open[..., None]], axis=-1))
 
@@ -820,7 +899,7 @@ def ensure_color_assets(
             closed_512 = rgba_float_to_pil(alpha_composite(alpha_composite(back_closed_with_shadow, c_sh), closed_glass_flap))
             save_multires_ico(closed_512, ico_path)
 
-        if need_open:
+        if need_open_render:
             y_in0 = fy0 + 0.178 * fh
             y_in1 = fy1 - 0.06 * fh
             t_in = np.clip((yy_s - y_in0) / max(1.0, (y_in1 - y_in0)), 0.0, 1.0)
@@ -834,9 +913,42 @@ def ensure_color_assets(
             o_sh[..., 3] *= (0.18 + 0.26 * frost_f) * bm * (1.0 - om)
             open_front_512 = rgba_float_to_pil(alpha_composite(o_sh, open_glass_flap))
 
-            open_back_512.save(back_png, compress_level=1)
-            open_front_512.save(front_png, compress_level=1)
+            _save_png_atomic(open_back_512, back_png, compress_level=1)
+            _save_png_atomic(open_front_512, front_png, compress_level=1)
+            cached_back, cached_front = open_back_512, open_front_512
+            LAYER_LRU.put(layer_key, (cached_back, cached_front))
 
+    if need_open_layers and cached_back is None and open_files_exist:
+        _, ImgMod, _, _ = _ensure_img_libs()
+        with ImgMod.open(back_png) as b_im:
+            cached_back = b_im.convert("RGBA")
+        with ImgMod.open(front_png) as f_im:
+            cached_front = f_im.convert("RGBA")
+        LAYER_LRU.put(layer_key, (cached_back, cached_front))
+
+    return ico_path, cached_back, cached_front
+
+
+def ensure_color_assets(
+    color: FolderColor,
+    glass: bool = False,
+    glass_transparency: int = DEFAULT_GLASS_TRANSPARENCY,
+    glass_blur: int = DEFAULT_GLASS_BLUR,
+    need_open_layers: bool = True,
+    need_closed_ico: bool = True,
+) -> Path:
+    """
+    Ensure closed .ico and/or 512x512 open PNG layers exist for `color` (solid or
+    silky 9-level glass). Only renders the exact layers needed by the caller!
+    """
+    ico_path, _, _ = ensure_color_assets_with_layers(
+        color,
+        glass=glass,
+        glass_transparency=glass_transparency,
+        glass_blur=glass_blur,
+        need_open_layers=need_open_layers,
+        need_closed_ico=need_closed_ico,
+    )
     return ico_path
 
 
