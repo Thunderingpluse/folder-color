@@ -1,11 +1,11 @@
-// Folder Color v2.1.0.0 — Production Entry Point
+// Folder Color v2.4.0.0 — Production Entry Point
 // Multicore JIT enabled on line 1 of Main() before touching WPF.
 // Supports:
 //   --prewarm               : Hidden single-instance Named Pipe host (hover pre-warm -> <10ms summon, 15s idle exit)
 //   --pos X Y <folders...>  : Direct summon (forwards to running warm host if active, else hosts & displays immediately)
 //   --settings / (no args)  : Opens Control Center (Store & Standalone)
 //   --startup-watcher       : Silent MSIX StartupTask watcher bootstrap
-//   --run-unit-tests        : Pure FlyoutReducer unit tests (zero UI)
+//   --run-unit-tests        : Pure FlyoutReducer + ControlCenterReducer + Motion.cs unit tests (zero UI)
 
 using System;
 using System.Collections.Generic;
@@ -22,10 +22,19 @@ namespace FolderColor.Flyout.V1
         public static int Main(string[] args)
         {
             // 1. Enable .NET Multicore JIT BEFORE touching any WPF or UI assemblies
-            string localData = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "FolderColorData");
-            PrewarmHost.EnableMulticoreJit(Path.Combine(localData, "jit_cache"));
+            string pkgRoot = StoreRuntimeStager.FindPackageRoot();
+            bool fromWindowsApps = StoreRuntimeStager.IsWindowsAppsPath(pkgRoot);
+            bool hasStagedMarker = File.Exists(Path.Combine(pkgRoot, ".staged_pkg"));
+            bool isStore = fromWindowsApps || hasStagedMarker;
+            string dataDir = StoreRuntimeStager.GetDataDir(pkgRoot);
+            string execRoot = fromWindowsApps ? dataDir : pkgRoot;
+
+            string jitBase = isStore
+                ? dataDir
+                : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "FolderColorData");
+            PrewarmHost.EnableMulticoreJit(Path.Combine(jitBase, "jit_cache"));
 
             bool prewarmMode = false;
             bool forceSettings = false;
@@ -91,13 +100,6 @@ namespace FolderColor.Flyout.V1
                 ccApp.Run(new ControlCenterWindow());
                 return 0;
             }
-
-            string pkgRoot = StoreRuntimeStager.FindPackageRoot();
-            bool fromWindowsApps = StoreRuntimeStager.IsWindowsAppsPath(pkgRoot);
-            bool hasStagedMarker = File.Exists(Path.Combine(pkgRoot, ".staged_pkg"));
-            bool isStore = fromWindowsApps || hasStagedMarker;
-            string dataDir = StoreRuntimeStager.GetDataDir(pkgRoot);
-            string execRoot = fromWindowsApps ? dataDir : pkgRoot;
 
             var host = new PrewarmHost(labSuffix);
             if (!host.TryAcquireSingleInstance())
@@ -242,6 +244,7 @@ namespace FolderColor.Flyout.V1
             public StreamWriter StandardInput { get { return _stdin; } }
             public StreamReader StandardOutput { get { return _stdout; } }
             public bool HasExited { get { return _exited; } }
+            public int ExitCode { get { return 0; } }
             public bool WaitForExit(int timeoutMs) { return true; }
             public void Kill() { _exited = true; }
             public void Dispose()
@@ -284,6 +287,10 @@ namespace FolderColor.Flyout.V1
                 var r2 = FlyoutReducer.Reduce(r1.State, new PickPresetColorMsg { Hue = 0.1, Sat = 0.9, Val = 0.95 });
                 if (r2.State.GlassEnabled) return 3;
 
+                // PickRecentColorMsg restores both Glass AND snapped Frost
+                var rRecent = FlyoutReducer.Reduce(r2.State, new PickRecentColorMsg { Hue = 0.6, Sat = 0.75, Val = 0.85, Glass = true, Frost = 74 });
+                if (!rRecent.State.GlassEnabled || rRecent.State.GlassFrost != 75) return 7;
+
                 var r3 = FlyoutReducer.Reduce(r2.State, new ToggleOptionsMenuMsg { Open = true });
                 var r4 = FlyoutReducer.Reduce(r3.State, new EscapePressedMsg());
                 if (r4.State.Phase != HostPhase.Visible || r4.State.OptionsMenuOpen) return 4;
@@ -307,14 +314,145 @@ namespace FolderColor.Flyout.V1
                     if (!rep.Ok || spawns != 1 || fallbacks != 0) return 12;
                 }
 
-                // 3. Verify Win32 UnpackagedLauncher.StartWithStdioRedirect pipe + handle-list + breakaway flags live
+                // 3. Verify Win32 UnpackagedLauncher.StartWithStdioRedirect + RunAndCaptureStdout exit code propagation
                 using (var p = UnpackagedLauncher.StartWithStdioRedirect("cmd.exe", "/c echo STDIO_BREAKAWAY_OK", Environment.CurrentDirectory))
                 {
                     if (p == null) return 13;
                     string line = p.StandardOutput.ReadLine();
                     if (line == null || !line.Contains("STDIO_BREAKAWAY_OK")) return 14;
                     p.WaitForExit(3000);
+                    if (p.ExitCode != 0) return 15;
                 }
+                string capOut;
+                int capRc = UnpackagedLauncher.RunAndCaptureStdout("cmd.exe", "/c echo FAIL_TEST & exit 7", Environment.CurrentDirectory, true, 5000, out capOut);
+                if (capRc != 7 || capOut == null || !capOut.Contains("FAIL_TEST")) return 16;
+
+                // 4. Motion.cs closed-form spring math tests (Critical, Under, Over, zero-overshoot, a11y snap, mid-flight retarget)
+                foreach (double bounce in new[] { 0.0, 0.15, -0.35 })
+                {
+                    var spec = new SpringSpec(0.22, bounce);
+                    var single = SpringValue.Rest(0.0);
+                    single.Retarget(1.0, true);
+                    single.Advance(spec, 0.08, eps: 0.0);
+
+                    var stepped = SpringValue.Rest(0.0);
+                    stepped.Retarget(1.0, true);
+                    for (int k = 0; k < 8; k++) stepped.Advance(spec, 0.01, eps: 0.0);
+
+                    if (Math.Abs(single.X - stepped.X) > 1e-6 || Math.Abs(single.V - stepped.V) > 1e-5)
+                        return 20;
+                }
+
+                // Critically damped FrostSlider must NEVER overshoot target and must settle to rest
+                var crit = SpringValue.Rest(0.0);
+                crit.Retarget(1.0, true);
+                for (int frame = 0; frame < 90; frame++)
+                {
+                    crit.Advance(SpringSpec.FrostSlider, 1.0 / 60.0, 0.001);
+                    if (crit.X > 1.0001) return 21;
+                }
+                if (crit.IsMoving || crit.X != 1.0) return 22;
+
+                // Accessibility snap (animationsEnabled == false)
+                var snapped = SpringValue.Rest(0.0);
+                snapped.Retarget(75.0, animationsEnabled: false);
+                if (snapped.IsMoving || snapped.X != 75.0 || snapped.V != 0.0) return 23;
+
+                // Mid-flight Retarget preserves exact (X, V) continuity
+                var mid = SpringValue.Rest(0.0);
+                mid.Retarget(1.0, true);
+                mid.Advance(SpringSpec.SnappyPill, 0.05, 0.001);
+                double savedX = mid.X, savedV = mid.V;
+                if (savedV <= 0.0) return 24;
+                mid.Retarget(0.0, true);
+                if (mid.X != savedX || mid.V != savedV || mid.To != 0.0) return 25;
+
+                // 5. ControlCenterReducer pure state machine tests
+                var cc0 = ControlCenterState.Initial(isStore: true, classicEnabled: false, startupEnabled: false, watcherRunning: false);
+                if (cc0.Phase != ControlCenterPhase.Bootstrapping) return 30;
+
+                // Bootstrapping blocks SaveSettings / ResetAll / PruneCache / CopyDiagnostics
+                var ccBlock1 = ControlCenterReducer.Reduce(cc0, new CcSaveSettingsRequestedMsg { WantClassic = true, WantStartup = true });
+                var ccBlock2 = ControlCenterReducer.Reduce(cc0, new CcResetAllConfirmedMsg());
+                if (ccBlock1.Commands.Count != 0 || ccBlock2.Commands.Count != 0) return 31;
+
+                // Bootstrapping ALLOWS RestartExplorer
+                var ccExp = ControlCenterReducer.Reduce(cc0, new CcRestartExplorerRequestedMsg());
+                if (ccExp.State.Phase != ControlCenterPhase.Busy || !ccExp.Commands.OfType<CcRunRestartExplorerCmd>().Any()) return 32;
+
+                // Race (a): Bootstrapping -> RestartExplorer (Busy) -> OperationCompleted returns to Bootstrapping (still blocks ResetAll), then BootstrapCompleted -> Ready
+                var ccRaceA1 = ControlCenterReducer.Reduce(ccExp.State, new CcOperationCompletedMsg { Op = "restart_explorer", StatusMessage = "Explorer restarted", StatusIsOk = true });
+                if (ccRaceA1.State.Phase != ControlCenterPhase.Bootstrapping || ccRaceA1.State.BootstrapDone) return 41;
+                var ccRaceABlock = ControlCenterReducer.Reduce(ccRaceA1.State, new CcResetAllConfirmedMsg());
+                if (ccRaceABlock.Commands.Count != 0) return 42;
+                var ccRaceA2 = ControlCenterReducer.Reduce(ccRaceA1.State, new CcBootstrapCompletedMsg { StartupEnabled = false, WatcherRunning = false });
+                if (ccRaceA2.State.Phase != ControlCenterPhase.Ready || !ccRaceA2.State.BootstrapDone) return 43;
+
+                // Race (b): Bootstrapping -> RestartExplorer (Busy) -> BootstrapCompleted stays Busy (BootstrapDone == true), then OperationCompleted -> Ready preserving status
+                var ccRaceB1 = ControlCenterReducer.Reduce(ccExp.State, new CcBootstrapCompletedMsg { StartupEnabled = true, WatcherRunning = true });
+                if (ccRaceB1.State.Phase != ControlCenterPhase.Busy || !ccRaceB1.State.BootstrapDone || ccRaceB1.State.ShowStageBar) return 44;
+                var ccRaceB2 = ControlCenterReducer.Reduce(ccRaceB1.State, new CcOperationCompletedMsg { Op = "restart_explorer", StatusMessage = "Explorer restarted", StatusIsOk = true });
+                if (ccRaceB2.State.Phase != ControlCenterPhase.Ready || ccRaceB2.State.StatusText != "Explorer restarted") return 45;
+
+                // Bootstrap completes -> Ready
+                var ccReady = ControlCenterReducer.Reduce(cc0, new CcBootstrapCompletedMsg { StartupEnabled = true, WatcherRunning = true });
+                if (ccReady.State.Phase != ControlCenterPhase.Ready || !ccReady.State.StartupEnabled || !ccReady.State.WatcherRunning) return 33;
+
+                // Ready -> ResetAll emits CcRunResetAllBatchCmd and drops duplicate clicks while Busy
+                var ccReset = ControlCenterReducer.Reduce(ccReady.State, new CcResetAllConfirmedMsg());
+                if (ccReset.State.Phase != ControlCenterPhase.Busy || !ccReset.Commands.OfType<CcRunResetAllBatchCmd>().Any()) return 34;
+                var ccDup = ControlCenterReducer.Reduce(ccReset.State, new CcPruneCacheRequestedMsg());
+                if (ccDup.Commands.Count != 0 || ccDup.State.Phase != ControlCenterPhase.Busy) return 35;
+
+                // OperationCompleted returns cleanly to Ready
+                var ccDone = ControlCenterReducer.Reduce(ccReset.State, new CcOperationCompletedMsg { Op = "reset_all", StatusMessage = "OK", StatusIsOk = true });
+                if (ccDone.State.Phase != ControlCenterPhase.Ready || !ccDone.State.StatusIsOk) return 36;
+
+                // Ready -> PruneCache & CopyDiagnostics emit exact commands
+                var ccPrune = ControlCenterReducer.Reduce(ccDone.State, new CcPruneCacheRequestedMsg());
+                if (ccPrune.State.Phase != ControlCenterPhase.Busy || !ccPrune.Commands.OfType<CcRunPruneCacheCmd>().Any()) return 37;
+                var ccDiag = ControlCenterReducer.Reduce(ccDone.State, new CcCopyDiagnosticsRequestedMsg());
+                if (ccDiag.State.Phase != ControlCenterPhase.Busy || !ccDiag.Commands.OfType<CcRunCopyDiagnosticsCmd>().Any()) return 38;
+
+                // Close transitions to Closing and ignores all subsequent messages
+                var ccExpBk = ControlCenterReducer.Reduce(ccDone.State, new CcExportBackupRequestedMsg());
+                if (ccExpBk.State.Phase != ControlCenterPhase.Busy || !ccExpBk.Commands.OfType<CcRunExportBackupCmd>().Any()) return 46;
+                var ccImpBk = ControlCenterReducer.Reduce(ccDone.State, new CcImportBackupRequestedMsg());
+                if (ccImpBk.State.Phase != ControlCenterPhase.Busy || !ccImpBk.Commands.OfType<CcRunImportBackupCmd>().Any()) return 47;
+                var ccMgr = ControlCenterReducer.Reduce(ccDone.State, new CcManageFoldersRequestedMsg());
+                if (ccMgr.State.Phase != ControlCenterPhase.Ready || !ccMgr.Commands.OfType<CcRunManageFoldersCmd>().Any()) return 48;
+                // Bootstrapping still blocks Export/Import/ManageFolders
+                var ccBlkExp = ControlCenterReducer.Reduce(cc0, new CcExportBackupRequestedMsg());
+                var ccBlkImp = ControlCenterReducer.Reduce(cc0, new CcImportBackupRequestedMsg());
+                var ccBlkMgr = ControlCenterReducer.Reduce(cc0, new CcManageFoldersRequestedMsg());
+                if (ccBlkExp.Commands.Count != 0 || ccBlkImp.Commands.Count != 0 || ccBlkMgr.Commands.Count != 0) return 49;
+
+                // 6. ScreenEyedropperMath tests (11x11 center BGRA pixel + loupe edge flipping)
+                int gridN = ScreenEyedropperMath.SampleGridSize;
+                byte[] bgra = new byte[gridN * gridN * 4];
+                int cOff = ((gridN / 2) * gridN + (gridN / 2)) * 4;
+                bgra[cOff + 0] = 0xE5; // B
+                bgra[cOff + 1] = 0x46; // G
+                bgra[cOff + 2] = 0x4F; // R
+                bgra[cOff + 3] = 0xFF; // A
+                var sampled = ScreenEyedropperMath.ExtractCenterColor(bgra, gridN, gridN);
+                if (sampled.R != 0x4F || sampled.G != 0x46 || sampled.B != 0xE5) return 50;
+                var lpCorner = ScreenEyedropperMath.ComputeLoupePosition(1900, 1060, 112, 136, 0, 0, 1920, 1080);
+                if (lpCorner.X + 112 > 1920 || lpCorner.Y + 136 > 1080 || lpCorner.X < 0 || lpCorner.Y < 0) return 51;
+                var lpMid = ScreenEyedropperMath.ComputeLoupePosition(500, 400, 112, 136, 0, 0, 1920, 1080);
+                if (lpMid.X <= 500 || lpMid.Y <= 400) return 52;
+
+                // 7. Store VFS safety: WindowsApps DataDir uses hidden %USERPROFILE%\.FolderColorData (never AppData\Local\)
+                string storeDataDir = StoreRuntimeStager.GetDataDir(@"C:\Program Files\WindowsApps\AtomicLab.FolderColor_2.4.0.0_x64__abc");
+                if (!storeDataDir.EndsWith(@"\.FolderColorData", StringComparison.OrdinalIgnoreCase)) return 53;
+                if (storeDataDir.IndexOf(@"\AppData\Local\", StringComparison.OrdinalIgnoreCase) >= 0) return 54;
+                string standaloneDataDir = StoreRuntimeStager.GetDataDir(@"C:\Users\Demo\AppData\Local\FolderColor");
+                if (!string.Equals(standaloneDataDir, @"C:\Users\Demo\AppData\Local\FolderColor", StringComparison.OrdinalIgnoreCase)) return 55;
+
+                var ccClose = ControlCenterReducer.Reduce(ccDone.State, new CcCloseRequestedMsg());
+                if (ccClose.State.Phase != ControlCenterPhase.Closing || !ccClose.Commands.OfType<CcCloseWindowCmd>().Any()) return 39;
+                var ccAfterClose = ControlCenterReducer.Reduce(ccClose.State, new CcRestartExplorerRequestedMsg());
+                if (ccAfterClose.State.Phase != ControlCenterPhase.Closing || ccAfterClose.Commands.Count != 0) return 40;
 
                 return 0;
             }
