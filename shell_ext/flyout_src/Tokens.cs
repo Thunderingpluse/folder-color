@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production (WinUI 3 Dark/Light Tokens & Fast Ambient Glow)
+// Folder Color v2.4.0.0 — Production (WinUI 3 Dark/Light Tokens & Fast Ambient Glow)
 // Blood-Inspired Blueprint: pkg/ui/tokens -> Tokens.cs
 // Immutable, frozen design tokens for Dark & Light Windows 11 Acrylic "Studio Split" UI.
 // Zero BlurEffect / zero per-frame allocations; clean theme refresh on summon.
