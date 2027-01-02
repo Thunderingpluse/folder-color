@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production Store Runtime Atomic Stager, Unpackaged Breakaway Launcher (with Stdio Pipes),
+// Folder Color v2.4.0.0 — Production Store Runtime Atomic Stager, Unpackaged Breakaway Launcher (with Stdio Pipes),
 // WinRT StartupTask & FolderPicker.
 // WinRT (Windows.winmd) and WinForms (FolderBrowserDialog) are strictly isolated inside NoInlining methods
 // so the Flyout --prewarm and Custom Color hot path NEVER loads WinRT or WinForms metadata!
@@ -21,6 +21,7 @@ namespace FolderColor.Flyout.V1
         StreamWriter StandardInput { get; }
         StreamReader StandardOutput { get; }
         bool HasExited { get; }
+        int ExitCode { get; }
         bool WaitForExit(int timeoutMs);
         void Kill();
     }
@@ -42,6 +43,15 @@ namespace FolderColor.Flyout.V1
             {
                 try { return _proc.HasExited; }
                 catch { return true; }
+            }
+        }
+
+        public int ExitCode
+        {
+            get
+            {
+                try { return _proc.HasExited ? _proc.ExitCode : -1; }
+                catch { return -1; }
             }
         }
 
@@ -85,6 +95,15 @@ namespace FolderColor.Flyout.V1
             {
                 if (_disposed || _hProcess == IntPtr.Zero) return true;
                 return UnpackagedLauncher.WaitHandleSignaled(_hProcess, 0);
+            }
+        }
+
+        public int ExitCode
+        {
+            get
+            {
+                if (_disposed || _hProcess == IntPtr.Zero) return -1;
+                return UnpackagedLauncher.GetHandleExitCode(_hProcess);
             }
         }
 
@@ -135,10 +154,77 @@ namespace FolderColor.Flyout.V1
             if (IsWindowsAppsPath(pkgRoot))
             {
                 return Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "FolderColorData");
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".FolderColorData");
             }
             return pkgRoot;
+        }
+
+        private static void MarkDirectoryHidden(string dir)
+        {
+            try
+            {
+                var attrs = File.GetAttributes(dir);
+                if ((attrs & FileAttributes.Hidden) == 0)
+                    File.SetAttributes(dir, attrs | FileAttributes.Hidden);
+            }
+            catch { }
+        }
+
+        private static void CopyDirNoOverwrite(string srcDir, string dstDir)
+        {
+            if (!Directory.Exists(srcDir)) return;
+            try
+            {
+                Directory.CreateDirectory(dstDir);
+                foreach (string f in Directory.GetFiles(srcDir))
+                {
+                    string dst = Path.Combine(dstDir, Path.GetFileName(f));
+                    if (!File.Exists(dst))
+                    {
+                        try { File.Copy(f, dst, false); } catch { }
+                    }
+                }
+                foreach (string sub in Directory.GetDirectories(srcDir))
+                    CopyDirNoOverwrite(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 1-time seamless upgrade migration for existing Store v2.1 users:
+        /// copies legacy %LOCALAPPDATA%\FolderColorData (which MSIX transparently merges with
+        /// LocalCache\Local\FolderColorData inside a packaged process) into %USERPROFILE%\.FolderColorData
+        /// without ever overwriting newer files.
+        /// </summary>
+        private static void MigrateLegacyLocalAppDataIfNeeded(string dataDir)
+        {
+            try
+            {
+                string targetCfg = Path.Combine(dataDir, "config.json");
+                if (File.Exists(targetCfg)) return;
+
+                string legacyDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "FolderColorData");
+                if (string.Equals(legacyDir, dataDir, StringComparison.OrdinalIgnoreCase)) return;
+
+                string legacyCfg = Path.Combine(legacyDir, "config.json");
+                if (!File.Exists(legacyCfg)) return;
+
+                try { File.Copy(legacyCfg, targetCfg, false); } catch { }
+                string legacyBak = Path.Combine(legacyDir, "config.json.bak");
+                string targetBak = Path.Combine(dataDir, "config.json.bak");
+                if (File.Exists(legacyBak) && !File.Exists(targetBak))
+                {
+                    try { File.Copy(legacyBak, targetBak, false); } catch { }
+                }
+
+                CopyDirNoOverwrite(Path.Combine(legacyDir, "icons", "custom"), Path.Combine(dataDir, "icons", "custom"));
+                CopyDirNoOverwrite(Path.Combine(legacyDir, "icons", "glass"), Path.Combine(dataDir, "icons", "glass"));
+                CopyDirNoOverwrite(Path.Combine(legacyDir, "cache"), Path.Combine(dataDir, "cache"));
+            }
+            catch { }
         }
 
         public static string GetPkgMarkerName(string pkgRoot)
@@ -161,7 +247,10 @@ namespace FolderColor.Flyout.V1
             return FileExistsNonEmpty(Path.Combine(dataDir, "runtime", "python.exe"))
                 && FileExistsNonEmpty(Path.Combine(dataDir, "runtime", "pythonw.exe"))
                 && FileExistsNonEmpty(Path.Combine(dataDir, "engine", "worker_stdio.py"))
-                && FileExistsNonEmpty(Path.Combine(dataDir, "engine", "cli.py"));
+                && FileExistsNonEmpty(Path.Combine(dataDir, "engine", "cli.py"))
+                && FileExistsNonEmpty(Path.Combine(dataDir, "engine", "cache_store.py"))
+                && FileExistsNonEmpty(Path.Combine(dataDir, "engine", "watcher_reducer.py"))
+                && FileExistsNonEmpty(Path.Combine(dataDir, "engine", "diag_log.py"));
         }
 
         public static bool IsAlreadyStaged(string pkgRoot, string dataDir)
@@ -214,6 +303,8 @@ namespace FolderColor.Flyout.V1
                     }
 
                     Directory.CreateDirectory(dataDir);
+                    MarkDirectoryHidden(dataDir);
+                    MigrateLegacyLocalAppDataIfNeeded(dataDir);
                     int pid = Process.GetCurrentProcess().Id;
                     string stageEngineDir = Path.Combine(dataDir, ".stage-engine-" + pid);
 
@@ -266,13 +357,16 @@ namespace FolderColor.Flyout.V1
 
                     // Verify staged engine files before promoting into live dataDir\engine\
                     if (FileExistsNonEmpty(Path.Combine(stageEngineDir, "worker_stdio.py")) &&
-                        FileExistsNonEmpty(Path.Combine(stageEngineDir, "cli.py")))
+                        FileExistsNonEmpty(Path.Combine(stageEngineDir, "cli.py")) &&
+                        FileExistsNonEmpty(Path.Combine(stageEngineDir, "cache_store.py")) &&
+                        FileExistsNonEmpty(Path.Combine(stageEngineDir, "watcher_reducer.py")) &&
+                        FileExistsNonEmpty(Path.Combine(stageEngineDir, "diag_log.py")))
                     {
                         PromoteDirLockSafe(stageEngineDir, Path.Combine(dataDir, "engine"));
                     }
                     try { if (Directory.Exists(stageEngineDir)) Directory.Delete(stageEngineDir, true); } catch { }
 
-                    // Verify all 4 critical files exist and are non-empty before writing .staged_pkg!
+                    // Verify all critical files exist and are non-empty before writing .staged_pkg!
                     if (!VerifyCriticalFiles(dataDir))
                     {
                         ReapStagingArtifacts(dataDir);
@@ -450,6 +544,14 @@ namespace FolderColor.Flyout.V1
             return WaitForSingleObject(h, (uint)Math.Max(0, timeoutMs)) == WAIT_OBJECT_0;
         }
 
+        internal static int GetHandleExitCode(IntPtr h)
+        {
+            uint code = 0;
+            if (GetExitCodeProcess(h, out code))
+                return unchecked((int)code);
+            return -1;
+        }
+
         internal static void TerminateHandle(IntPtr h)
         {
             try { TerminateProcess(h, 1); } catch { }
@@ -586,6 +688,63 @@ namespace FolderColor.Flyout.V1
                 if (outWrite != IntPtr.Zero) CloseHandle(outWrite);
                 if (nulErr != IntPtr.Zero) CloseHandle(nulErr);
             }
+        }
+
+        public static int RunAndCaptureStdout(string exePath, string args, string workDir, bool isStorePackage, int timeoutMs, out string stdout)
+        {
+            stdout = "";
+            if (isStorePackage)
+            {
+                using (var proc = StartWithStdioRedirect(exePath, args, workDir))
+                {
+                    if (proc == null) return -1;
+                    try { proc.StandardInput.Close(); } catch { }
+                    var readTask = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        try { return proc.StandardOutput.ReadToEnd(); }
+                        catch { return ""; }
+                    });
+                    if (!proc.WaitForExit(Math.Max(1000, timeoutMs)))
+                    {
+                        proc.Kill();
+                        return -1;
+                    }
+                    if (readTask.Wait(2000)) stdout = readTask.Result ?? "";
+                    return proc.ExitCode;
+                }
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo(exePath, args)
+                {
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return -1;
+                    p.ErrorDataReceived += (s, e) => { };
+                    p.BeginErrorReadLine();
+                    var readTask = System.Threading.Tasks.Task.Run(() =>
+                    {
+                        try { return p.StandardOutput.ReadToEnd(); }
+                        catch { return ""; }
+                    });
+                    if (!p.WaitForExit(Math.Max(1000, timeoutMs)))
+                    {
+                        try { p.Kill(); } catch { }
+                        return -1;
+                    }
+                    if (readTask.Wait(2000)) stdout = readTask.Result ?? "";
+                    return p.ExitCode;
+                }
+            }
+            catch { return -1; }
         }
 
         public static int Run(string exePath, string args, string workDir, bool hidden, bool wait, int timeoutMs)
