@@ -114,11 +114,16 @@ def install_context_menu() -> None:
                 sep_after=(idx == 10 + len(PALETTE) - 1),
             )
 
+        picker_cmd = (
+            f'"{quick_exe}" open-picker "{arg_token}"'
+            if quick_exe.exists()
+            else f'"{flyout_exe}" "{arg_token}"'
+        )
         _add_subitem(
             sub_shell,
             "90_OpenPicker",
             "Custom Color...",
-            f'"{flyout_exe}" "{arg_token}"',
+            picker_cmd,
             icon_path=main_icon,
         )
         _add_subitem(
