@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production (132x105 Live Vector Fluent Folder Hero with Frosted Glass Flap Blur)
+// Folder Color v2.4.0.0 — Production (132x105 Live Vector Fluent Folder Hero with Frosted Glass Flap Blur)
 
 using System;
 using System.Windows;
