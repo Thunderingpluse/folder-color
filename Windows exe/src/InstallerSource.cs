@@ -36,8 +36,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Standalone Installer for Folder Color")]
 [assembly: AssemblyProduct("Folder Color")]
 [assembly: AssemblyCompany("Atomic Lab")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
 
 namespace FluentFolderIconsSetup
 {
@@ -276,7 +276,7 @@ namespace FluentFolderIconsSetup
 
     public class SetupEngine
     {
-        public const string AppVersion = "2.1.0";
+        public const string AppVersion = "2.4.0";
         private const string PayloadResourceName = "FluentSetup.payload.zip";
 
         private static bool IsWatcherRunning()
@@ -284,6 +284,18 @@ namespace FluentFolderIconsSetup
             IntPtr h = Win11Theme.OpenMutex(0x00100000, false, @"Local\FluentFolderIconsWatcher_v1");
             if (h != IntPtr.Zero) { Win11Theme.CloseHandle(h); return true; }
             return false;
+        }
+
+        private static void StopFlyoutHosts()
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("FluentColorFlyout"))
+                {
+                    try { p.Kill(); p.WaitForExit(1500); } catch { }
+                }
+            }
+            catch { }
         }
 
         private static void StopRunningComponents()
@@ -298,15 +310,8 @@ namespace FluentFolderIconsSetup
                     Thread.Sleep(150);
             }
 
-            // Close any open flyout window
-            try
-            {
-                foreach (var p in Process.GetProcessesByName("FluentColorFlyout"))
-                {
-                    try { p.Kill(); p.WaitForExit(1000); } catch { }
-                }
-            }
-            catch { }
+            // Close any open or pre-warmed flyout host so shell_ext\ upgrades never hit a file lock
+            StopFlyoutHosts();
         }
 
         private static string Quote(string s)
@@ -823,7 +828,7 @@ namespace FluentFolderIconsSetup
                         SafeDeleteDir(System.IO.Path.Combine(installDir, "assets"));
                         SafeDeleteDir(System.IO.Path.Combine(installDir, "shell_ext"));
                         SafeDeleteDir(System.IO.Path.Combine(installDir, "previews"));
-                        foreach (string fname in new[] { "README.md", "watcher.log", "Uninstall.exe" })
+                        foreach (string fname in new[] { "README.md", "watcher.log", "diagnostics.jsonl", "Uninstall.exe" })
                         {
                             string fp = System.IO.Path.Combine(installDir, fname);
                             try { if (File.Exists(fp)) { File.SetAttributes(fp, FileAttributes.Normal); File.Delete(fp); } } catch { }
