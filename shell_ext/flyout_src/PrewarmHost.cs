@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production (Single-Instance Pre-Warm Host, Multicore JIT & Named Pipe IPC)
+// Folder Color v2.4.0.0 — Production (Single-Instance Pre-Warm Host, Multicore JIT & Named Pipe IPC)
 // Blood-Inspired Blueprint: Single-Instance Hover Pre-Warm Host + Multicore JIT + Named Pipe IPC
 
 using System;
@@ -61,6 +61,22 @@ namespace FolderColor.Flyout.V1
             _readyEvent = new EventWaitHandle(false, EventResetMode.ManualReset, _readyEventName);
             _readyEvent.Reset();
             return true;
+        }
+
+        public static bool IsHostRunning(string suffix = "")
+        {
+            string mtxName = @"Local\FolderColorFlyoutHost_v2_1" + suffix;
+            try
+            {
+                Mutex existing;
+                if (Mutex.TryOpenExisting(mtxName, out existing))
+                {
+                    existing.Dispose();
+                    return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         public static bool TrySendToExisting(string suffix, string jsonLine, int waitBootMs, out string reply)
