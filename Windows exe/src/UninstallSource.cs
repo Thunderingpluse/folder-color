@@ -26,8 +26,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Folder Color Uninstaller")]
 [assembly: AssemblyProduct("Folder Color")]
 [assembly: AssemblyCompany("Atomic Lab")]
-[assembly: AssemblyVersion("2.1.0.0")]
-[assembly: AssemblyFileVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.4.0.0")]
+[assembly: AssemblyFileVersion("2.4.0.0")]
 
 namespace FluentFolderIconsUninstall
 {
@@ -660,7 +660,7 @@ namespace FluentFolderIconsUninstall
                             + "rmdir /s /q \"" + safeDir + "\\assets\" 2>nul & "
                             + "rmdir /s /q \"" + safeDir + "\\shell_ext\" 2>nul & "
                             + "rmdir /s /q \"" + safeDir + "\\previews\" 2>nul & "
-                            + "del /f /q \"" + safeDir + "\\README.md\" \"" + safeDir + "\\watcher.log\" \"" + safeDir + "\\Uninstall.exe\" 2>nul & "
+                            + "del /f /q \"" + safeDir + "\\README.md\" \"" + safeDir + "\\watcher.log\" \"" + safeDir + "\\diagnostics.jsonl\" \"" + safeDir + "\\Uninstall.exe\" 2>nul & "
                             + "if not exist \"" + safeDir + "\\Uninstall.exe\" if not exist \"" + safeDir + "\\shell_ext\" exit /b 0)";
                     }
                     else
