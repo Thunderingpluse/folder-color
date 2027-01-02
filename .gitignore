@@ -1,6 +1,9 @@
 # Personal runtime state & caches (never commit user folder paths!)
 config.json
+config.json.bak
+config.json.corrupt-*
 watcher.log
+diagnostics.jsonl
 cache/
 desktop.ini
 shell_ext/pythonw_path.txt
@@ -20,6 +23,7 @@ assets/custom_*
 # Large standalone installer & Store MSIX binaries (distributed via GitHub Releases / Microsoft Store)
 Windows exe/*.exe
 Windows exe/*.msix
+Windows exe/standby_*/
 
 # Build intermediates & Python bytecode
 __pycache__/
