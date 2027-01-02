@@ -1,4 +1,4 @@
-// Folder Color v2.1.0.0 — Production (Pure State + Msg -> Cmds Reducer)
+// Folder Color v2.4.0.0 — Production (Pure State + Msg -> Cmds Reducer)
 // Blood-Inspired Blueprint: pkg/ui State + Msg -> Cmds Reducer -> FlyoutState.cs
 // Pure, deterministic state machine. Zero Win32/WPF calls inside Reduce().
 
@@ -79,7 +79,7 @@ namespace FolderColor.Flyout.V1
     public sealed class ArmDismissMsg : FlyoutMsg { }
     public sealed class SetColorHsvMsg : FlyoutMsg { public double Hue, Sat, Val; }
     public sealed class PickPresetColorMsg : FlyoutMsg { public double Hue, Sat, Val; }
-    public sealed class PickRecentColorMsg : FlyoutMsg { public double Hue, Sat, Val; public bool? Glass; }
+    public sealed class PickRecentColorMsg : FlyoutMsg { public double Hue, Sat, Val; public bool? Glass; public int? Frost; }
     public sealed class SetGlassModeMsg : FlyoutMsg { public bool Glass; }
     public sealed class SetFrostLevelMsg : FlyoutMsg { public int Frost; }
     public sealed class ToggleDynamicMsg : FlyoutMsg { }
@@ -204,6 +204,7 @@ namespace FolderColor.Flyout.V1
                 var r = (PickRecentColorMsg)msg;
                 next.Hue = r.Hue; next.Sat = r.Sat; next.Val = r.Val;
                 if (r.Glass.HasValue) next.GlassEnabled = r.Glass.Value;
+                if (r.Frost.HasValue) next.GlassFrost = FrostScale.Snap(r.Frost.Value);
                 cmds.Add(new ResetActiveIdleTimerCmd { Seconds = ActiveIdleSeconds });
             }
             else if (msg is SetGlassModeMsg)
