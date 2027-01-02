@@ -12,7 +12,7 @@
   <Identity
       Name="FluentDynamicFolderIcons.ShellExt"
       Publisher="CN=FluentDynamicFolderIcons"
-      Version="2.1.0.0"
+      Version="2.4.0.0"
       ProcessorArchitecture="x64" />
 
   <Properties>
