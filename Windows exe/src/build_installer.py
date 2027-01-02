@@ -215,7 +215,7 @@ def verify_isolated_runtime(stage_root: Path) -> None:
     test_code = (
         f"import sys, os; sys.path.insert(0, r'{stage_root / 'engine'}'); "
         "import numpy, PIL; from PIL import Image, IcoImagePlugin, PngImagePlugin; "
-        "import state, win_shell, palette, generate_icons, compositor, watcher, context_menu; "
+        "import state, cache_store, diag_log, win_shell, palette, generate_icons, compositor, watcher_reducer, watcher, context_menu; "
         "assert os.path.normcase(sys.executable).startswith(os.path.normcase(r'" + str(stage_root / "runtime") + "')); "
         "assert os.path.normcase(numpy.__file__).startswith(os.path.normcase(r'" + str(stage_root / "runtime") + "')); "
         "assert os.path.normcase(PIL.__file__).startswith(os.path.normcase(r'" + str(stage_root / "runtime") + "')); "
@@ -227,13 +227,15 @@ def verify_isolated_runtime(stage_root: Path) -> None:
         "assert comp.size == (512, 512); "
         "print('ISOLATED_RUNTIME_OK')"
     )
-    res = subprocess.run([str(rt_py), "-c", test_code], env=env, capture_output=True, text=True)
+    res = subprocess.run([str(rt_py), "-B", "-c", test_code], env=env, capture_output=True, text=True)
     if res.returncode != 0 or "ISOLATED_RUNTIME_OK" not in res.stdout:
         raise RuntimeError(f"Isolated runtime smoke test FAILED!\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}")
-    # Clean up test icons/assets generated inside stage_root during smoke test
+    # Clean up test icons/assets and any __pycache__ generated inside stage_root during smoke test
     for sub in (stage_root / "icons" / "glass", stage_root / "icons" / "custom"):
         if sub.exists():
             shutil.rmtree(sub, ignore_errors=True)
+    for pc in stage_root.rglob("__pycache__"):
+        shutil.rmtree(pc, ignore_errors=True)
     for f in (stage_root / "assets").glob("custom_*"):
         f.unlink(missing_ok=True)
     print("[OK] Isolated portable runtime smoke test PASSED (0 host Python dependencies)!")
