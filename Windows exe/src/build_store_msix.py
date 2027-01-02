@@ -1,12 +1,12 @@
 """
 Build Script for Microsoft Store Full Self-Contained MSIX Package:
-  e:\Coding work\Antigravity\S1\Windows Folder Icons\Windows exe\FolderColor_Store_2.1.0.0_x64.msix
+  e:\Coding work\Antigravity\S1\Windows Folder Icons\Windows exe\FolderColor_Store_2.4.0.0_x64.msix
 
 Uses your official Microsoft Partner Center Product Identity:
   Name:                 AtomicLab.FolderColor
   Publisher:            CN=91B9E384-EB4E-4830-8975-BD4E656D7F37
   PublisherDisplayName: Atomic Lab
-  Version:              2.1.0.0
+  Version:              2.4.0.0
 
 Note: Microsoft Store signs MSIX packages automatically upon upload, so the Store
 submission MSIX is intentionally unsigned.
@@ -31,7 +31,7 @@ SDK_BIN = Path(r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64")
 MAKEAPPX = SDK_BIN / "makeappx.exe"
 MAKEPRI = SDK_BIN / "makepri.exe"
 
-VERSION = "2.1.0.0"
+VERSION = "2.4.0.0"
 OUT_MSIX = OUT_DIR / f"FolderColor_Store_{VERSION}_x64.msix"
 
 STORE_MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
@@ -213,6 +213,9 @@ def main() -> int:
         stage_store_payload(stage)
         print("3/5 Running isolated zero-PATH smoke test...")
         verify_isolated_runtime(stage)
+        # Strip any __pycache__ generated during smoke test so temp build-dir .pyc paths never enter the MSIX
+        for pc in stage.rglob("__pycache__"):
+            shutil.rmtree(pc, ignore_errors=True)
         print("4/5 Generating resources.pri...")
         build_pri(stage, work)
         print("5/5 Packing unsigned Store MSIX with makeappx.exe (strict validation enabled!)...")
@@ -236,10 +239,15 @@ def main() -> int:
                 "runtime/python.exe",
                 "runtime/python310._pth",
                 "engine/compositor.py",
+                "engine/cache_store.py",
+                "engine/watcher_reducer.py",
+                "engine/diag_log.py",
                 "icons/Purple.ico",
                 "assets/_geom_cache_512.npz",
             ):
                 assert req in names, f"Missing from Store MSIX: {req}"
+            assert not any("__pycache__" in n for n in names), "MSIX must not contain __pycache__"
+            assert not any(n.startswith("tests/") for n in names), "MSIX must not contain tests/"
             print(f"[OK] Verified {len(names)} files inside {OUT_MSIX.name} ({OUT_MSIX.stat().st_size / 1e6:.2f} MB)")
         return 0
     finally:
