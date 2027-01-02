@@ -1,8 +1,9 @@
 """
-Windows 11 Shell Integration Helpers (Pure Python + Win32 ctypes).
+Windows 11 Shell Integration Helpers (Pure Python + Win32 ctypes) — v2.4.0.
 
 Provides:
-  1. Real Windows file thumbnail & icon extraction via COM IShellItemImageFactory.
+  1. Real Windows file thumbnail & icon extraction via COM IShellItemImageFactory
+     with OneDrive / Files-On-Demand cloud placeholder safety (zero forced hydration).
   2. Official folder icon application via SHGetSetFolderCustomSettings + desktop.ini.
   3. Immediate Explorer refresh via SHChangeNotify.
   4. Folder reset (restores native Windows yellow dynamic folder).
@@ -14,7 +15,7 @@ import ctypes
 import ctypes.wintypes as wt
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, List, Optional, Sequence, Set
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -36,6 +37,18 @@ FILE_ATTRIBUTE_READONLY = 0x01
 FILE_ATTRIBUTE_HIDDEN = 0x02
 FILE_ATTRIBUTE_SYSTEM = 0x04
 FILE_ATTRIBUTE_NORMAL = 0x80
+FILE_ATTRIBUTE_OFFLINE = 0x00001000
+FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000
+FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000
+FILE_ATTRIBUTE_PINNED = 0x00080000
+FILE_ATTRIBUTE_UNPINNED = 0x00100000
+INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+CLOUD_PLACEHOLDER_MASK = (
+    FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+)
 
 SHCNE_ATTRIBUTES = 0x00000800
 SHCNE_UPDATEDIR = 0x00001000
@@ -246,14 +259,67 @@ def _trim_transparent_borders(img: "Image.Image") -> "Image.Image":
     return img.crop((x0, y0, x1, y1))
 
 
-def get_shell_thumbnail(file_path: str | Path, size: int = 256) -> Optional[Image.Image]:
+def is_cloud_placeholder_attrs(attrs: int) -> bool:
+    """
+    Pure predicate: return True iff Win32 file attributes indicate an unhydrated
+    cloud-only placeholder (OneDrive / iCloud / Dropbox Files-On-Demand).
+    """
+    if attrs == INVALID_FILE_ATTRIBUTES or attrs < 0:
+        return False
+    return bool(attrs & CLOUD_PLACEHOLDER_MASK)
+
+
+def is_cloud_placeholder(path: str | Path) -> bool:
+    """
+    Query Win32 GetFileAttributesW (metadata-only, NEVER hydrates Files-On-Demand)
+    and return True if `path` is an unhydrated cloud placeholder.
+    """
+    attrs = int(kernel32.GetFileAttributesW(str(path)))
+    return is_cloud_placeholder_attrs(attrs)
+
+
+def thumbnail_attempt_flags(cloud_safe: bool) -> List[int]:
+    """
+    Return the ordered IShellItemImageFactory::GetImage flag attempts.
+
+    When `cloud_safe=True` (cloud placeholder):
+      1. Try Windows' already-cached thumbnail ONLY (SIIGBF_INCACHEONLY) — zero download.
+      2. Fall back to crisp file-type icon (SIIGBF_ICONONLY) — zero download.
+      NEVER passes uncached SIIGBF_THUMBNAILONLY or bare SIIGBF_RESIZETOFIT.
+
+    When `cloud_safe=False` (normal local file):
+      Standard 3-attempt sequence (content thumbnail -> crisp file icon -> generic fit).
+    """
+    if cloud_safe:
+        return [
+            SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
+            SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
+        ]
+    return [
+        SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
+        SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
+        SIIGBF_RESIZETOFIT,
+    ]
+
+
+def get_shell_thumbnail(
+    file_path: str | Path,
+    size: int = 256,
+    cloud_safe: Optional[bool] = None,
+) -> Optional[Image.Image]:
     """
     Extract the real Windows 11 thumbnail (or crisp high-res file icon fallback)
     for any file using IShellItemImageFactory::GetImage.
+
+    When `cloud_safe` is True (or auto-detected via `is_cloud_placeholder`),
+    restricts shell queries to cached thumbnails + file-type icons so cloud-only
+    files are NEVER downloaded/hydrated over the network.
     """
     abs_path = os.path.abspath(str(file_path))
     if not os.path.exists(abs_path):
         return None
+    if cloud_safe is None:
+        cloud_safe = is_cloud_placeholder(abs_path)
 
     hr_init = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
     should_uninit = hr_init in (0, 1)  # S_OK or S_FALSE
@@ -294,13 +360,7 @@ def get_shell_thumbnail(file_path: str | Path, size: int = 256) -> Optional[Imag
             size_arg = SIZE(int(size), int(size))
 
         try:
-            # 1) Try true content thumbnail first (photos, PDFs, Office docs, videos, etc.)
-            # 2) Fallback to crisp Windows file-type icon (e.g., Office, PDF, code, zip)
-            attempts = [
-                SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
-                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT,
-                SIIGBF_RESIZETOFIT,
-            ]
+            attempts = thumbnail_attempt_flags(bool(cloud_safe))
             for flags in attempts:
                 hbm = wt.HBITMAP()
                 hr_img = get_image_fn(factory_ptr, size_arg, flags, ctypes.byref(hbm))
@@ -326,13 +386,41 @@ def is_hidden_or_system(path: str | Path) -> bool:
     return bool(attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))
 
 
-def notify_explorer(folder_path: str | Path) -> None:
+def coalesce_parent_dirs(folder_paths: Sequence[str | Path]) -> List[str]:
+    """
+    Deduplicate parent directories (case-insensitive on Windows) while preserving order,
+    so Explorer receives ONE SHCNE_UPDATEDIR per unique parent at the end of a batch.
+    """
+    seen: Set[str] = set()
+    parents: List[str] = []
+    for f in folder_paths:
+        abs_f = os.path.abspath(str(f))
+        parent = os.path.dirname(abs_f)
+        if not parent or parent == abs_f:
+            continue
+        norm_p = os.path.normcase(parent)
+        if norm_p not in seen:
+            seen.add(norm_p)
+            parents.append(parent)
+    return parents
+
+
+def notify_parent_dirs(folder_paths: Sequence[str | Path]) -> int:
+    """Fire ONE deduplicated SHCNE_UPDATEDIR per unique parent directory; returns count fired."""
+    parents = coalesce_parent_dirs(folder_paths)
+    for parent in parents:
+        shell32.SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, parent, None)
+    return len(parents)
+
+
+def notify_explorer(folder_path: str | Path, notify_parent: bool = True) -> None:
     """Tell Windows File Explorer & Desktop to repaint the folder icon immediately."""
     abs_folder = os.path.abspath(str(folder_path))
     parent = os.path.dirname(abs_folder)
     shell32.SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, abs_folder, None)
-    shell32.SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, abs_folder, None)
-    if parent and parent != abs_folder:
+    item_flags = SHCNF_PATHW | (SHCNF_FLUSH if notify_parent else SHCNF_FLUSHNOWAIT)
+    shell32.SHChangeNotify(SHCNE_UPDATEITEM, item_flags, abs_folder, None)
+    if notify_parent and parent and parent != abs_folder:
         shell32.SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, parent, None)
 
 
@@ -400,7 +488,12 @@ def _finalize_desktop_ini(abs_folder: str, is_special_folder: bool) -> None:
         kernel32.SetFileAttributesW(str(ini_path), FILE_ATTRIBUTE_HIDDEN)
 
 
-def apply_folder_icon(folder_path: str | Path, ico_path: str | Path, icon_index: int = 0) -> None:
+def apply_folder_icon(
+    folder_path: str | Path,
+    ico_path: str | Path,
+    icon_index: int = 0,
+    notify_parent: bool = True,
+) -> None:
     """
     Assign a custom .ico to a Windows folder using SHGetSetFolderCustomSettings
     (with desktop.ini fallback) and immediately notify Explorer.
@@ -465,7 +558,7 @@ def apply_folder_icon(folder_path: str | Path, ico_path: str | Path, icon_index:
         shlwapi.PathMakeSystemFolderW(abs_folder)
 
     _finalize_desktop_ini(abs_folder, is_special)
-    notify_explorer(abs_folder)
+    notify_explorer(abs_folder, notify_parent=notify_parent)
 
 
 def _read_desktop_ini(ini_path: Path) -> tuple[str, str]:
@@ -481,7 +574,7 @@ def _read_desktop_ini(ini_path: Path) -> tuple[str, str]:
         return raw.decode("cp1252", errors="replace"), "cp1252"
 
 
-def reset_folder_icon(folder_path: str | Path) -> None:
+def reset_folder_icon(folder_path: str | Path, notify_parent: bool = True) -> None:
     """
     Safely remove ONLY our custom folder icon keys from desktop.ini.
     Preserves Windows special-folder metadata (LocalizedResourceName, FolderType,
@@ -548,4 +641,4 @@ def reset_folder_icon(folder_path: str | Path) -> None:
     else:
         shlwapi.PathUnmakeSystemFolderW(abs_folder)
 
-    notify_explorer(abs_folder)
+    notify_explorer(abs_folder, notify_parent=notify_parent)
